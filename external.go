@@ -113,7 +113,7 @@ func (m *manager) measureExternal(parent context.Context, p *pool) (float64, err
 	transport := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "socks5", Host: addr}), DisableCompression: true}
 	defer transport.CloseIdleConnections()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://speed.cloudflare.com/__down?bytes=262144", nil)
-	start := time.Now()
+	elapsed := startMeasurement()
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return 0, err
@@ -122,7 +122,7 @@ func (m *manager) measureExternal(parent context.Context, p *pool) (float64, err
 	if resp.StatusCode != 200 {
 		return 0, fmt.Errorf("测速站返回 %d", resp.StatusCode)
 	}
-	first := time.Since(start)
+	first := elapsed()
 	n, err := io.CopyN(io.Discard, resp.Body, 262144)
 	if err != nil {
 		return 0, err
@@ -131,7 +131,10 @@ func (m *manager) measureExternal(parent context.Context, p *pool) (float64, err
 	if bytes == 0 {
 		return 0, fmt.Errorf("未观察到该节点的转发流量")
 	}
-	rate := float64(n) * 8e-6 / time.Since(start).Seconds()
+	rate := measuredMbps(n, elapsed())
+	if rate == 0 {
+		return 0, fmt.Errorf("测速时间或数据量不足")
+	}
 
 	p.meter.Lock()
 	p.meter.firstMS = first.Milliseconds()

@@ -234,14 +234,14 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		session.attach(conn)
 		return
 	}
-	start := time.Now()
+	elapsed := startMeasurement()
 	backend, err := net.DialTimeout("tcp", target, 2500*time.Millisecond)
 	if err != nil {
 		sendFrame(conn, meshReply{Error: "出口到目标失败"})
 		return
 	}
 	defer backend.Close()
-	if sendFrame(conn, meshReply{TargetMS: time.Since(start).Seconds() * 1000}) != nil {
+	if sendFrame(conn, meshReply{TargetMS: elapsed().Seconds() * 1000}) != nil {
 		return
 	}
 	if q.Probe {
@@ -515,9 +515,9 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 				defer c.Close()
 				if e.host != "" && !q.Light {
 					c.SetReadDeadline(time.Now().Add(4 * time.Second))
-					start = time.Now()
+					transferTime := startMeasurement()
 					if n, readErr := io.CopyN(io.Discard, c, meshProbeBytes); readErr == nil {
-						speed = float64(n) * 8e-6 / time.Since(start).Seconds()
+						speed = measuredMbps(n, transferTime())
 					}
 				}
 			}

@@ -137,17 +137,20 @@ func (p *pool) measure(ctx context.Context) (float64, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	start := time.Now()
-	conn.SetReadDeadline(start.Add(6 * time.Second))
+	elapsed := startMeasurement()
+	conn.SetReadDeadline(time.Now().Add(6 * time.Second))
 	n, err := io.CopyN(io.Discard, conn, speedLimit)
-	seconds := time.Since(start).Seconds()
+	rate := measuredMbps(n, elapsed())
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
 	if err != nil && n < 65536 {
 		return 0, fmt.Errorf("测速未完成 (%d 字节): %w", n, err)
 	}
-	return float64(n) * 8e-6 / seconds, nil
+	if rate == 0 {
+		return 0, fmt.Errorf("测速时间或数据量不足")
+	}
+	return rate, nil
 }
 func (m *manager) loadMeters() {
 	if m.meters != nil {

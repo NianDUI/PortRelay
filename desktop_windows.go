@@ -20,6 +20,7 @@ import (
 	"portrelay/internal/desktop"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed icons/PortRelay.ico
@@ -107,7 +108,20 @@ func windowsDesktop() bool {
 	case <-ready:
 	}
 	win := &desktopWindow{exe: exe, url: ctl.URL()}
+	// The tray library logs registration failures without returning them and
+	// otherwise waits forever for messages on a desktop with no taskbar.
+	tid := windows.GetCurrentThreadId()
+	watchdog := time.AfterFunc(15*time.Second, func() {
+		log.Print("托盘未就绪，停止本次桌面启动")
+		cancel()
+		const wmQuit = 0x0012
+		windows.NewLazySystemDLL("user32.dll").NewProc("PostThreadMessageW").Call(uintptr(tid), wmQuit, 0, 0)
+	})
+	defer watchdog.Stop()
 	systray.Run(func() {
+		if !watchdog.Stop() {
+			return
+		}
 		setupTray(ctl, win, dir)
 		// Signal the installer only after both the worker and tray have started.
 		if mode == "--desktop" && len(os.Args) == 3 && strings.HasPrefix(os.Args[2], `Local\PortRelay.Setup.`) {

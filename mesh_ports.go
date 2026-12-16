@@ -147,6 +147,7 @@ func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
 
 func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *pathStat) (net.Conn, error) {
 	start := time.Now()
+	elapsed := startMeasurement()
 	q.Exits = nil
 	q.Token = e.token
 	cached := m.ports.cached(e.addr)
@@ -165,7 +166,7 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 			}
 			return nil, err
 		}
-		st.LinkMS = time.Since(start).Seconds() * 1000
+		st.LinkMS = elapsed().Seconds() * 1000
 		q.NeedPort = port == 0
 		var reply meshReply
 		if err = sendFrame(conn, q); err == nil {
