@@ -204,11 +204,12 @@ function bandwidth(n,s){
  return '<div class="loadInfo"><b>'+cap+'</b><small><span>↑ '+mb(x.up)+'</span><span>↓ '+mb(x.down)+'</span></small>'+
  (x.limit?'<div class="load"><i class="'+(x.busy?'high':'')+'" style="width:'+Math.min(100,percent)+'%"></i></div>':'')+'</div>'
 }
+const sampleMethod=x=>x.method==='https'?'原生 HTTPS':x.method==='vless'?'VLESS 下载':'下载测速'
 function results(n,s){
  if(n.disabled)return ''
  const check=s.checks[n.host],x=s.bandwidth[n.host]||{}
  const tcp=n.type==='tcp',failed=!!s.speedError?.[n.host],expired=x.at&&Date.now()/1000-x.at>=86400
- const method=x.method==='https'?'原生 HTTPS':x.method==='vless'?'VLESS 下载':'下载测速'
+ const method=sampleMethod(x)
  const rate=x.mbps&&!expired?(failed?'上次 ':'')+mb(x.mbps):n.mbps?mb(n.mbps)+' 配置':tcp&&x.peak?'观测 '+mb(x.peak):expired?'测速已过期':'未测速'
  const label=check?.at?check.at+' · '+(check.error?'失败':check.ms+' ms'):'未检测'
  const detail=[tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',expired?'测速结果已过期':''].filter(Boolean)
@@ -433,7 +434,9 @@ function meshTraffic(s,key){
 const meshRates=v=>'↓ '+size(v.down||0)+'/s　↑ '+size(v.up||0)+'/s'
 function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
  const rows=[]
+ const externals=new Map((s.config.relays||[]).filter(n=>n.type==='tcp').map(n=>[n.host,n]))
  for(const host of hosts){
+  const external=externals.get(host)
   const stats=new Map((s.mesh?.paths?.[key]?.[host]||[]).map(x=>[x.via,x]))
   const live=new Map()
   for(const [label,count] of Object.entries(active||{})){
@@ -447,6 +450,15 @@ function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
   for(const via of vias){
    const v=traffic.byPath.get(meshID(host,via))||{}
    const x=stats.get(via)||{},count=v.count||live.get(via)||0
+   if(external){
+    if(via)continue
+    const check=s.checks?.[host],error=check?.error||''
+    const status=error?'入口异常':check?.at?'握手成功':check?'检测中':'未检测'
+    const {mbps,method,at,peak,peakAt}=s.bandwidth?.[host]||{}
+    rows.push({id:meshID(host,''),host,via,x:{},...v,count,status,error,speed:0,ok:false,bad:!!error,
+     external:{port:external.ports?.[0],mbps,method,at,peak,peakAt,expired:!!at&&now-at>=86400,failed:!!s.speedError?.[host]}})
+    continue
+   }
    const stale=!!x.at&&now-x.at>300
    const probe=s.mesh?.probes?.[key]?.[host]
    const q=!via&&s.mesh?.quality?.[key]?.[host]
@@ -653,6 +665,17 @@ function meshObservations(p){
 function meshDetail(p,s,r){
  const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.serverRoute||r.name
  const hop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
+ if(p.external){
+  const e=p.external,latency=check?.at&&!check.error?(check.ms===0?'<1 ms':meshMS(check.ms)):''
+  const tcp=['TCP 握手',check?.at,latency||p.status].filter(Boolean).join(' · ')
+  const sample=e.mbps&&e.at?[sampleMethod(e),mb(e.mbps),new Date(e.at*1000).toLocaleString(),e.expired?'已过期':''].filter(Boolean).join(' · '):''
+  const peak=e.peak?'业务峰值 '+mb(e.peak)+' · 5 秒均值 · '+clock(e.peakAt*1000):''
+  const details=[e.failed?'最近一次下载测速失败':'',sample,peak].filter(Boolean)
+  return '<div class="netDetails">'+hop('本机',r.listen,tcp)+hop('外部 TCP',p.host,e.port?'端口 '+e.port:'固定转发')+
+   hop('映射',r.name,'外部转发，末段不可测')+'</div><div class="netFoot">'+
+   chip(p.status,p.bad?'bad':latency?'good':'')+(p.count?chip(p.count+' 个连接','blue'):'')+
+   details.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>'+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
+ }
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%':p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
  hop('入口',p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
@@ -689,9 +712,9 @@ function drawMesh(s){
  const rank=p=>meshFilter==='error'?(p.bad?0:1):p.count?-1-(p.down||0)-(p.up||0):p.ok?1:p.bad?3:2
  list.sort((a,b)=>sort==='speed'?b.speed-a.speed:sort==='delay'?((a.ok&&a.x.ms)||Infinity)-((b.ok&&b.x.ms)||Infinity):hosts.indexOf(a.host)-hosts.indexOf(b.host)||Number(!!a.via)-Number(!!b.via)||hosts.indexOf(a.via)-hosts.indexOf(b.via))
  const pick=list.find(p=>p.id===meshPick)||list.slice().sort((a,b)=>rank(a)-rank(b))[0]
- const ready=rows.filter(p=>p.ok).length,measured=rows.filter(p=>p.ok||p.bad).length
+ const ready=rows.filter(p=>p.ok).length,measured=rows.filter(p=>!p.external&&(p.ok||p.bad)).length
  const expired=rows.filter(p=>p.status==='已过期').length
- const summary=expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
+ const summary=!hosts.length?'暂无可用节点':!managed?'仅外部 TCP · 检测节点可测握手':expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
  const active=s.mesh.flows?traffic.count:Object.values(t.active||{}).reduce((a,b)=>a+b,0)
  const title=pick?(pick.count?'使用中':'预览')+' · '+(pick.via?'多跳':pick.bond?'聚合':s.mesh.capabilities[pick.host]?'单跳':'外部 TCP'):'路径概览'
  const heading='<div class="row netHeading"><h3>'+title+'</h3><div class="tools">'+chip('映射 · '+active+' 个连接',active?'blue':'')+rateText(key,{up:t.upRate,down:t.downRate},'chip blue')+'</div></div>'
@@ -699,7 +722,7 @@ function drawMesh(s){
   const type=p.bond?'聚合':p.via?'多跳':s.mesh.capabilities[p.host]?'单跳':'外部 TCP'
   const stage=p.bulk&&p.small?'混合':p.bulk?'大流量':p.small?'小流量':p.up||p.down?'传输中':'已连接'
   const mode=type+' · '+stage
-  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,r.direct||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
+  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,p.external?r.name:r.direct||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
  })
  if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
   live.push('<div><span>'+esc(label)+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
@@ -711,13 +734,13 @@ function drawMesh(s){
  const toolbar=Object.keys(filters).map(f=>'<button data-net-filter="'+f+'" aria-pressed="'+(f===meshFilter)+'">'+filters[f]+' '+(rows.filter(p=>matches(p,f)).length+(['all','live'].includes(f)?traffic.direct.size:0))+'</button>').join('')
  const labels=['入口','出口','路径耗时','节点间带宽','状态']
  const table=list.map(p=>{
-  const status=p.count?p.count+' 连接':!s.mesh.capabilities[p.host]&&!p.bad?'外部 TCP':p.status
+  const status=p.count?p.count+' 连接':p.status
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
-  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',p.speed?mb(p.speed):'—')+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
+  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',p.speed?mb(p.speed):'—')+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
  patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
- '<p class="netHint">实时流量按映射统计，聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured?' 点击「检测路径」获取实测数据。':'')+'</p>')
+ '<p class="netHint">实时流量按映射统计，聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
  animateMesh()
 }

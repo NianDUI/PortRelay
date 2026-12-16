@@ -1,0 +1,56 @@
+// Run from the project root with playwright-core and Chrome. All requests are intercepted.
+const {chromium}=require('playwright-core'),fs=require('fs'),assert=require('assert')
+const read=name=>fs.readFileSync(name,'utf8')
+const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).replace('/*LIVE_JS*/',()=>read('live.js')).replace('/*LIVE_CSS*/',()=>read('live.css'))
+;(async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true})
+ try{
+ const p=await browser.newPage({viewport:{width:1060,height:820}})
+ p.setDefaultTimeout(5500)
+ const errors=[]
+ p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
+ await p.route('**/*',r=>r.abort())
+ await p.route('http://portrelay.test/?app',r=>r.fulfill({contentType:'text/html',body:html}))
+ await p.goto('http://portrelay.test/?app#topology')
+
+ await p.evaluate(()=>{
+  suspendStream()
+  const key='127.0.0.1:13000',h='192.0.2.1',now=Date.now()/1000
+  state={config:{routes:[{listen:key,name:'test'}]},rows:{[key]:{policy:{mesh:'adaptive'},upRate:0,downRate:0}}}
+  state.config.relays=[{host:h,type:'tcp',ports:[8443,8443]}]
+  state.mesh={capabilities:{},flows:[],paths:{}}
+  state.rows[key].active={}
+  state.checks={[h]:{at:'12:30:40',ms:22}}
+  state.bandwidth={[h]:{mbps:9.7,method:'https',at:now,peak:2.3,peakAt:now}}
+  state.speedError={}
+  drawMesh(state)
+ })
+ for(const width of [1060,390]){
+  await p.setViewportSize({width,height:800})
+  const text=await p.locator('#meshPaths').innerText()
+  for(const label of ['TCP 握手','22 ms','握手成功','业务峰值','原生 HTTPS','端口 8443','仅外部 TCP'])assert(text.includes(label),label)
+  assert(!text.includes('管理通道'))
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
+ await p.evaluate(()=>{
+  state.checks['192.0.2.1'].error='timeout'
+  state.speedError['192.0.2.1']='download'
+  state.bandwidth['192.0.2.1'].at-=90000
+  meshFilter='error'
+  drawMesh(state)
+ })
+ const text=await p.locator('#meshPaths').innerText()
+ for(const label of ['入口异常','已过期','下载测速失败','timeout'])assert(text.includes(label),label)
+ await p.evaluate(()=>{
+  const h='192.0.2.2',key=$('meshRoute').value
+  state.config.relays.push({host:h,control:12345})
+  state.mesh.capabilities[h]='支持双跳'
+  state.mesh.paths[key]={[h]:[{via:'',at:Date.now()/1000,source:'business',ms:19}]}
+  meshFilter='all'
+  drawMesh(state)
+ })
+ assert((await p.locator('#meshPaths').innerText()).includes('1 / 1 可达'))
+ assert.deepEqual(errors,[])
+ console.log('External TCP topology passed')
+ }finally{await browser.close()}
+})()
