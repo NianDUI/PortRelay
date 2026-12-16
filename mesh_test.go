@@ -187,6 +187,35 @@ func TestMeshFallback(t *testing.T) {
 	if !last.authorized(peer, q) {
 		t.Fatal("valid grant denied")
 	}
+	t.Run("entry authorization", func(t *testing.T) {
+		key := cfg.Certificates[0].PrivateKey.(ed25519.PrivateKey)
+		for _, ttl := range []int64{-5, 60, 180} {
+			req := query()
+			req.Until = time.Now().Unix() + ttl
+			req.Exits[0].Token = ed25519.Sign(key, grant(peer, last.cert.Certificate[0], req))
+			alias := req.Exits[0]
+			alias.Host = "127.0.0.2"
+			req.Exits = append(req.Exits, alias)
+			want := 1
+			if ttl == 60 {
+				want = 2
+			}
+			if n := len(first.candidates(req)); n != want {
+				t.Fatalf("ttl %d got %d candidates, want %d", ttl, n, want)
+			}
+			req.Probe = true
+			if len(first.candidates(req)) != 1 {
+				t.Fatal("business grant used for probe")
+			}
+		}
+		self := query()
+		self.Until = time.Now().Unix() + 60
+		self.Exits[0].Cert = peer
+		self.Exits[0].Token = ed25519.Sign(key, grant(peer, peer, self))
+		if len(first.candidates(self)) != 1 {
+			t.Fatal("self loop accepted")
+		}
+	})
 	q.Route = "other"
 	if last.authorized(peer, q) {
 		t.Fatal("wrong route accepted")
@@ -197,6 +226,7 @@ func TestMeshFallback(t *testing.T) {
 	if last.authorized(peer, q) {
 		t.Fatal("expired grant accepted")
 	}
+	q.Until = time.Now().Unix() + 60
 	if len(first.candidates(q)) != 1 {
 		t.Fatal("unsigned candidate accepted")
 	}

@@ -201,9 +201,11 @@ func (m *mesh) verifyGrant(id string, data, sig []byte) bool {
 	}
 	return m.hub != nil && m.hub.verifyDevice(id, data, sig)
 }
+func (q meshRequest) validWindow(now int64) bool {
+	return q.Until >= now && q.Until <= now+120
+}
 func (m *mesh) authorized(peer []byte, q meshRequest) bool {
-	now := time.Now().Unix()
-	return q.Until >= now && q.Until <= now+120 && !bytes.Equal(peer, m.cert.Certificate[0]) && m.verifyGrant(q.Signer, grant(peer, m.cert.Certificate[0], q), q.Token)
+	return q.validWindow(time.Now().Unix()) && !bytes.Equal(peer, m.cert.Certificate[0]) && m.verifyGrant(q.Signer, grant(peer, m.cert.Certificate[0], q), q.Token)
 }
 
 // An exit cannot recurse or dial an address supplied by a peer. Both servers
@@ -375,10 +377,17 @@ func (p pathStat) capacity(now int64) float64 {
 }
 func (m *mesh) candidates(q meshRequest) []meshExit {
 	list := []meshExit{{}}
+	// Expired exit grants must not start a peer connection. The locally
+	// configured single-hop route remains available without an exit grant.
+	if !q.validWindow(time.Now().Unix()) {
+		return list
+	}
 	seen := map[string]bool{}
+	seenCert := map[[32]byte]bool{}
 	for _, n := range q.Exits {
 		ip := net.ParseIP(n.Host)
-		if ip == nil || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) || n.Port < 1 || n.Port > 65535 || seen[n.Host] || bytes.Equal(m.cert.Certificate[0], n.Cert) {
+		id := sha256.Sum256(n.Cert)
+		if seenCert[id] || ip == nil || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) || n.Port < 1 || n.Port > 65535 || seen[ip.String()] || bytes.Equal(m.cert.Certificate[0], n.Cert) {
 			continue
 		}
 		if !m.verifyGrant(q.Signer, grant(m.cert.Certificate[0], n.Cert, q), n.Token) {
@@ -390,7 +399,8 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 		}
 		roots := x509.NewCertPool()
 		roots.AddCert(cert)
-		seen[n.Host] = true
+		seen[ip.String()] = true
+		seenCert[id] = true
 		cfg := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: "server.portrelay", Certificates: []tls.Certificate{m.cert}, RootCAs: roots, NextProtos: []string{exitALPN}}
 		list = append(list, meshExit{ports: n.Ports, host: n.Host, addr: net.JoinHostPort(n.Host, fmt.Sprint(n.Port)), cfg: cfg, token: n.Token})
 	}
