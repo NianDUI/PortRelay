@@ -9,6 +9,7 @@ public class Relay extends Service {
  static volatile Process core;
  static volatile String failure;
  android.os.FileObserver observer;
+ NetworkMonitor networks;
  public IBinder onBind(Intent i){return null;}
  public int onStartCommand(Intent intent,int flags,int start){
   if(intent!=null&&"stop".equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
@@ -23,7 +24,10 @@ public class Relay extends Service {
    };
    observer.startWatching();
   }
-  if(core==null||!core.isAlive()){
+  if(core==null||!core.isAlive())startCore();
+  return START_NOT_STICKY;
+ }
+ private void startCore(){
    try{
     failure=null;
     File dir=getFilesDir(),cfg=new File(dir,"client.json");
@@ -31,15 +35,25 @@ public class Relay extends Service {
     File exe=new File(getApplicationInfo().nativeLibraryDir,"libportrelay.so");
     ProcessBuilder builder=new ProcessBuilder(exe.getPath(),cfg.getPath()).directory(dir).redirectErrorStream(true).redirectOutput(new File(dir,"client.log"));
     builder.environment().put("PORTRELAY_MODEL",android.os.Build.MODEL);
+    File routes=new File(dir,"networks-local.json");
+    if(networks==null)networks=new NetworkMonitor(getSystemService(android.net.ConnectivityManager.class),routes);
+    builder.environment().put("PORTRELAY_NETWORKS",routes.getPath());
+    builder.environment().put("PORTRELAY_MANAGED","1");
     Process p=builder.start();
     core=p;
     new Thread(()->{
-     try{int code=p.waitFor();if(core==p){failure="核心已退出 ("+code+")";stopSelf();}}
+     try{
+      int code=p.waitFor();
+      new android.os.Handler(getMainLooper()).post(()->{
+       if(core!=p)return;
+       core=null;
+       if(code==75){startCore();return;}
+       failure="核心已退出 ("+code+")";stopSelf();
+      });
+     }
      catch(InterruptedException e){Thread.currentThread().interrupt();}
     }).start();
    }catch(IOException e){failure=e.getMessage();stopSelf();}
-  }
-  return START_NOT_STICKY;
  }
  private Notification notification(){
   NotificationManager mgr=getSystemService(NotificationManager.class);
@@ -49,5 +63,5 @@ public class Relay extends Service {
   PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,Relay.class).setAction("stop"),options);
   return new Notification.Builder(this,"relay").setContentTitle("PortRelay").setContentText(new File(getFilesDir(),"client.json.paused").exists()?"转发已关闭 · 管理页可用":"本机端口转发运行中").setContentIntent(open).setSmallIcon(R.drawable.relay_status).addAction(android.R.drawable.ic_delete,"退出服务",stop).build();
  }
- public void onDestroy(){if(observer!=null){observer.stopWatching();observer=null;}Process p=core;core=null;if(p!=null)p.destroy();super.onDestroy();}
+ public void onDestroy(){if(networks!=null){networks.close();networks=null;}if(observer!=null){observer.stopWatching();observer=null;}Process p=core;core=null;if(p!=null)p.destroy();super.onDestroy();}
 }

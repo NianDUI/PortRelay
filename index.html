@@ -123,6 +123,13 @@ const labels={weighted:'带宽与延迟加权',ordered:'按原顺序',bond:'多�
 function field(title,path,v,type='text',hint=''){
  return '<label>'+title+'<input type="'+type+'" data-path="'+path+'" value="'+esc(v)+'" placeholder="'+esc(hint)+'"></label>'
 }
+function interfaceField(title,path,value){
+ if(!Array.isArray(state.interfaceOptions))return field(title,path,value,'text','auto')
+ const options=new Map([['auto','自动选择'],['system','系统路由']])
+ for(const name of state.interfaceOptions)options.set(name,name)
+ if(value&&!options.has(value))options.set(value,value+'（暂不可用）')
+ return '<label>'+esc(title)+'<select data-path="'+esc(path)+'">'+[...options].map(([k,v])=>'<option value="'+esc(k)+'" '+(k===(value||'auto')?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'
+}
 const bulkRoles={auto:'自动',main:'主力',assist:'辅助',backup:'保底'}
 function bulkRoleField(n,k){
  if(!Object.values(state.rows).some(r=>r.supportsBulkRoles))return ''
@@ -268,12 +275,12 @@ function render(){
  const box=$('content')
  if(editing==='global'){
  $('heading').textContent='全局策略'
- box.innerHTML='<section><h3>默认选路</h3>'+policy(c.policy,'policy')+'<p>优先直连时只在直连失败后中转。自动模式结合单连接速率和映射近 10 秒流量选路。首选节点繁忙时分流，所有节点满载时优先选择剩余带宽最多的健康节点。原有 TCP 会话保持连接。</p></section><section><h3>连接参数</h3><div class="grid">'+field('主直连网卡','interface',c.interface,'text','auto')+field('直连超时','directTimeout',c.directTimeout)+field('直连重试间隔','retryAfter',c.retryAfter)+field('中转拨号超时','relayTimeout',c.relayTimeout)+field('中转失败降权时长','penalty',c.penalty)+field('端口轮换间隔','rotate',c.rotate)+'</div><p>时长支持 500ms、1s、5m 等格式。auto 自动识别出口，system 跟随系统路由。中转网卡按节点独立选择。</p></section>'
+ box.innerHTML='<section><h3>默认选路</h3>'+policy(c.policy,'policy')+'<p>优先直连时只在直连失败后中转。自动模式结合单连接速率和映射近 10 秒流量选路。首选节点繁忙时分流，所有节点满载时优先选择剩余带宽最多的健康节点。原有 TCP 会话保持连接。</p></section><section><h3>连接参数</h3><div class="grid">'+interfaceField('主直连网卡','interface',c.interface)+field('直连超时','directTimeout',c.directTimeout)+field('直连重试间隔','retryAfter',c.retryAfter)+field('中转拨号超时','relayTimeout',c.relayTimeout)+field('中转失败降权时长','penalty',c.penalty)+field('端口轮换间隔','rotate',c.rotate)+'</div><p>时长支持 500ms、1s、5m 等格式。auto 自动识别出口，system 跟随系统路由。中转网卡按节点独立选择。</p></section>'
  }else if(editing==='nodes'){
  $('heading').textContent='中转节点'
  box.innerHTML='<section><div class="row"><h3>节点优先顺序</h3><button data-action="add">＋ PortRelay</button><button data-action="tcp">＋ 外部 TCP</button></div><p>稳定优先按列表顺序，带宽优先按剩余可用带宽排序。大流量自动排序时，同级节点剩余带宽达到最高值的 90% 即优先选低延迟。失败节点暂时排在后面。端口范围需与服务端一致。</p></section>'+c.relays.map((n,i)=>{
  const k='relays.'+i
- return '<article><div class="row"><div class="tools"><b>#'+(i+1)+'</b>'+toggle(k,n)+'</div><div class="tools"><button class="small" data-action="up" data-i="'+i+'" '+(!i?'disabled':'')+'>上移</button><button class="small" data-action="down" data-i="'+i+'" '+(i===c.relays.length-1?'disabled':'')+'>下移</button><button class="remove" data-action="delete" data-i="'+i+'">移除</button></div></div><div class="grid">'+field('节点地址',k+'.host',n.host)+bulkRoleField(n,k)+field('带宽 · Mbps（0 自动）',k+'.mbps',n.mbps,'number') +field('出口网卡 · 自动 / 指定',k+'.interface',n.interface,'text','auto')+(n.type==='tcp'?field('固定 TCP 端口',k+'.ports.0',n.ports[0],'number')+'<label>关联映射<select data-path="'+k+'.route">'+c.routes.map(r=>'<option '+(r.name===n.route?'selected':'')+'>'+esc(r.name)+'</option>').join('')+'</select></label></div><p>外部 TCP 转发，不使用 PortRelay 控制协议。':'<div class="wide grid">'+field('起始端口',k+'.ports.0',n.ports[0],'number')+field('结束端口',k+'.ports.1',n.ports[1],'number')+field('控制端口 · 留空为静态',k+'.control',n.control,'number')+'</div></div><p>动态模式每次随机绑定一个空闲端口，最多 1000 个候选。静态模式最多 64 个监听。')+'</p>'+scheduling(n,k)+'</article>'
+ return '<article><div class="row"><div class="tools"><b>#'+(i+1)+'</b>'+toggle(k,n)+'</div><div class="tools"><button class="small" data-action="up" data-i="'+i+'" '+(!i?'disabled':'')+'>上移</button><button class="small" data-action="down" data-i="'+i+'" '+(i===c.relays.length-1?'disabled':'')+'>下移</button><button class="remove" data-action="delete" data-i="'+i+'">移除</button></div></div><div class="grid">'+field('节点地址',k+'.host',n.host)+bulkRoleField(n,k)+field('带宽 · Mbps（0 自动）',k+'.mbps',n.mbps,'number') +interfaceField('出口网卡 · 自动 / 指定',k+'.interface',n.interface)+(n.type==='tcp'?field('固定 TCP 端口',k+'.ports.0',n.ports[0],'number')+'<label>关联映射<select data-path="'+k+'.route">'+c.routes.map(r=>'<option '+(r.name===n.route?'selected':'')+'>'+esc(r.name)+'</option>').join('')+'</select></label></div><p>外部 TCP 转发，不使用 PortRelay 控制协议。':'<div class="wide grid">'+field('起始端口',k+'.ports.0',n.ports[0],'number')+field('结束端口',k+'.ports.1',n.ports[1],'number')+field('控制端口 · 留空为静态',k+'.control',n.control,'number')+'</div></div><p>动态模式每次随机绑定一个空闲端口，最多 1000 个候选。静态模式最多 64 个监听。')+'</p>'+scheduling(n,k)+'</article>'
  }).join('')
  }else{
  const r=c.routes[editing],k='routes.'+editing

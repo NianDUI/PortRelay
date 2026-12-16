@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var availableInterfaces func() []string
+
 type metadataCache struct {
 	ctx                context.Context
 	updated            time.Time
@@ -73,6 +75,9 @@ func (m *manager) snapshot(cache *metadataCache) map[string]any {
 	}
 	body := map[string]any{"forwarding": !m.paused, "autoStart": m.autoStart, "startLabel": m.login.label, "versionTag": configDigest(m.cfg), "interfaces": cache.interfaces, "helper": cache.helper, "bandwidth": loads, "testing": tests, "speedError": errs, "checks": checks, "pid": os.Getpid(), "config": m.cfg, "warning": m.warning, "rows": rows, "nodeErrors": nodeErrors, "endpoints": endpoints, "certificate": m.cert, "uptime": int(time.Since(m.started).Seconds())}
 
+	if availableInterfaces != nil {
+		body["interfaceOptions"] = availableInterfaces()
+	}
 	m.Unlock()
 	return body
 }

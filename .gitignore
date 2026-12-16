@@ -37,3 +37,4 @@ __pycache__/
 /scripts/exits.txt
 /scripts/publish-host
 /portrelay
+/networks-local.json

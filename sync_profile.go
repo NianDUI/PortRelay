@@ -58,7 +58,7 @@ func mergeLocal(shared, local config) config {
 }
 func validProfile(p profile) error {
 	c := p.Config
-	if c.Mode != "client" || c.Interface != "" || c.Web != "" || len(c.Routes) > 256 || len(c.Relays) > 128 {
+	if c.Mode != "client" || c.TopologyMinutes != 0 || c.Interface != "" || c.Web != "" || len(c.Routes) > 256 || len(c.Relays) > 128 {
 		return fmt.Errorf("共享配置格式无效")
 	}
 	for _, r := range c.Routes {

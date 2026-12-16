@@ -206,3 +206,55 @@ func TestOwnerNameLocalOnly(t *testing.T) {
 		t.Fatal("local metadata not preserved")
 	}
 }
+
+func TestSyncDeviceLocalRouting(t *testing.T) {
+	c, err := parseConfig([]byte(`{"mode":"client","web":"127.0.0.1:16380","interface":"wlan0","topologyMinutes":9,"routes":[{"name":"test","disabled":true,"listen":"127.0.0.1:22001","sharedListen":"127.0.0.1:22002","direct":""}],"relays":[{"host":"192.0.2.1","interface":"eth0","control":32000,"ports":[32001,32003]},{"host":"192.0.2.2","interface":"system","control":32000,"ports":[32001,32003]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := sharedConfig(c)
+	if err = validProfile(profile{Config: shared}); err != nil {
+		t.Fatal(err)
+	}
+	if shared.Web != "" || shared.TopologyMinutes != 0 || shared.Interface != "" || shared.Relays[0].Interface != "" || shared.Routes[0].Listen != "127.0.0.1:22002" {
+		t.Fatal("local settings escaped")
+	}
+	copy := cloneConfig(shared)
+	copy.TopologyMinutes = 6
+	if validProfile(profile{Config: copy}) == nil {
+		t.Fatal("accepted remote probe interval")
+	}
+	shared.Relays[0], shared.Relays[1] = shared.Relays[1], shared.Relays[0]
+	shared.Routes[0].Listen = "127.0.0.1:22003"
+	merged := mergeLocal(shared, c)
+	if merged.Interface != "wlan0" || merged.TopologyMinutes != 9 || merged.Relays[0].Interface != "system" || merged.Relays[1].Interface != "eth0" || merged.Routes[0].Listen != c.Routes[0].Listen || merged.Routes[0].SharedListen != "127.0.0.1:22003" {
+		t.Fatal("remote change replaced local settings")
+	}
+	if configDigest(merged) != configDigest(shared) {
+		t.Fatal("local override created sync loop")
+	}
+}
+
+func TestSyncOfflineConflict(t *testing.T) {
+	c, err := parseConfig([]byte(`{"mode":"client","web":"127.0.0.1:16380","routes":[{"name":"base","listen":"127.0.0.1:20001","disabled":true,"direct":""}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &manager{ctx: context.Background(), path: filepath.Join(t.TempDir(), "client.json"), cfg: cloneConfig(c)}
+	a := newSyncAgent(m)
+	a.local = localSync{Nodes: []syncNode{{Host: "127.0.0.1", Control: 32000}}, Version: 4, Digest: configDigest(c)}
+	m.cfg.Routes[0].Name = "offline"
+	r := syncResp{Writer: true, Current: &revision{Version: 4, Profile: profile{Config: sharedConfig(c)}}, Nodes: a.local.Nodes}
+	if err = a.record(r, "", true); err != nil || !a.status().Offline || a.status().Conflict || m.cfg.Routes[0].Name != "offline" {
+		t.Fatal("unchanged replica discarded offline changes", err)
+	}
+	r.Current.Version = 3
+	if a.record(r, "", true) == nil {
+		t.Fatal("accepted stale replica")
+	}
+	r.Current.Version = 5
+	r.Current.Profile.Config.Routes[0].Name = "remote"
+	if err = a.record(r, "", false); err != nil || !a.status().Conflict || m.cfg.Routes[0].Name != "offline" || a.local.Version != 4 {
+		t.Fatal("conflict not retained", err)
+	}
+}
