@@ -1,0 +1,10 @@
+<resources>
+ <style name="RelayTheme" parent="android:style/Theme.Material.NoActionBar">
+  <item name="android:windowBackground">#12141A</item>
+  <item name="android:statusBarColor">#12141A</item>
+  <item name="android:navigationBarColor">#12141A</item>
+  <item name="android:windowLightStatusBar">false</item>
+  <item name="android:windowLightNavigationBar">false</item>
+  <item name="android:colorAccent">#9DC3FF</item>
+ </style>
+</resources>

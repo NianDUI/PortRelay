@@ -1,0 +1,18 @@
+[Unit]
+Description=PortRelay TCP relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=portrelay
+WorkingDirectory=/opt/portrelay
+ExecStart=/opt/portrelay/portrelay-linux /opt/portrelay/server.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

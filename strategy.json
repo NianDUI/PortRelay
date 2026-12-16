@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "trafficScale": 1,
+  "failureCost": 3000,
+  "hopCost": 35,
+  "activeCost": 50,
+  "capacityCost": 8000,
+  "failureWeight": 1,
+  "loadMode": "peak",
+  "cooldownSeconds": 30
+}

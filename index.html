@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/relay.png" type="image/png" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/relay-dark.png" type="image/png" media="(prefers-color-scheme: dark)">
+<title>PortRelay · 网络控制台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#18243a;font:14px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;--ink:#142035;--muted:#66768f;--line:#e1e7ef;--blue:#335eea;font-variant-numeric:tabular-nums}
+header{background:#101c33;color:white}.bar,main{max-width:1260px;margin:auto;padding:0 34px}.row,.bar,nav,.brand,.tools{display:flex;align-items:center;gap:12px}.bar,.row{justify-content:space-between;flex-wrap:wrap}.bar{min-height:72px}.brand{font-size:21px;letter-spacing:-.7px;font-weight:700}.logo{display:grid;place-items:center;background:#3b67ff;border-radius:11px;width:36px;height:36px}
+svg{display:block}nav{gap:7px}button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 14px;border-radius:9px;border:1px solid #d8e0eb;background:white;color:#31445f;font:inherit;font-weight:550;white-space:nowrap}
+button:hover{background:#eef3ff;color:#294dc9}button:disabled{opacity:.45;cursor:default}
+nav button{background:none;border-color:transparent;color:#adbbd1}nav button.on,nav button:hover{color:white;background:#263754}.primary{color:white;background:var(--blue);border-color:var(--blue)}.primary:hover{background:#254bc6;color:white}
+#live,.chip,.badge{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:550;white-space:nowrap;border-radius:7px;padding:4px 9px;background:#edf2fa;color:#586781}
+#live,.good{background:#e2f7f1;color:#08795f}#live{background:#133c41;color:#69e5c4}#live:before,.chip:before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+#live.off,.bad,.error{color:#bc4429;background:#fff0eb}.blue{background:#ebefff;color:#385ddb}
+h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-.7px}h2{font-size:17px}h3{font-size:15px}p,.sub,small{color:var(--muted);font-size:13px}small{font-size:12px}
+.top{margin:30px 0 19px}.top p{margin-top:4px}.panel,.metric,article,section{background:white;border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #17294303;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.metric{padding:18px 20px;position:relative;overflow:hidden}.metric strong{display:block;font-size:27px;letter-spacing:-.9px;line-height:1.5;margin:6px 0}.metric strong small{letter-spacing:0;font-size:14px;font-weight:500}.metric .tools{gap:8px;color:var(--muted);font-size:13px}.metric svg{color:var(--blue)}
+.spark{width:38%;height:36px;position:absolute;bottom:21px;right:16px}
+#warning:not(:empty){background:#fff6e5;color:#93580c;border:1px solid #f5e4be;border-radius:11px;padding:11px 16px;margin:16px 0;display:flex;gap:10px;align-items:center;font-size:13px}
+.panel{margin-top:18px;overflow:hidden}.panel>.row{padding:18px 21px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}td,th{padding:15px 20px;border-top:1px solid #e9edf4;font-size:13px}th{background:#f8fafc;font-size:12px;font-weight:500;color:#65758a;padding-block:10px}
+td small{display:block;margin-top:4px}.mono{font:12.5px/1.7 ui-monospace,Menlo,monospace}.symbol{display:grid;place-items:center;width:35px;height:35px;background:#eaf0ff;color:#335eea;border-radius:10px}
+.details{white-space:normal;padding:0 20px 14px;border:0}.details details{border-top:1px dashed var(--line);padding-top:9px}summary{cursor:pointer;color:#60718e;font-size:12px;overflow-wrap:anywhere}.details p{margin-top:4px;overflow-wrap:anywhere}.details .error{padding:5px 8px;border-radius:6px}
+.bottom{margin:20px 0 34px}.small{font-size:12px;padding:6px 10px}.icon{border:0;padding:7px;background:none;color:#687b96}
+dialog{position:fixed;inset:0 0 0 auto;width: min(680px,100vw);height:100dvh;max-width:100%;max-height:none;margin:0;padding:0;border:0;background:#f5f7fb;color:inherit;box-shadow:-20px 0 50px #101c3318}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#0d1c3859;backdrop-filter:blur(2px)}body:has(dialog[open]){overflow:hidden}
+.head,footer{padding:18px 23px;background:white;border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line);border-bottom:0}#content{padding:8px 20px 24px;overflow:auto;flex:1}article,section{margin:14px 0;padding:17px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+label{font-size:12px;font-weight:500;color:#566981}input,select{display:block;width:100%;font:14px/1.4 inherit;font-family:inherit;font-size:14px;color:#182941;background:white;border:1px solid #d2dce9;border-radius:8px;height:40px;padding:8px 10px;margin-top:5px}
+input:focus,select:focus{outline:2px solid #7e9cff}.wide{grid-column:1/-1}hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.remove{color:#b54840;border:0;padding:6px}.toggle{display:flex;align-items:center;gap:6px}.toggle input{appearance:none;background:#c8d2e1;border:0;height:20px;width:34px;border-radius:18px;margin:0;padding:3px;cursor:pointer}.toggle input:checked{background:var(--blue)}.toggle input:before{content:"";display:block;width:14px;height:14px;background:white;border-radius:50%}.toggle input:checked:before{transform:translateX(14px)}
+#msg{flex:1;min-width:100px;overflow-wrap:anywhere;font-size:13px}#toast:not(:empty){position:fixed;bottom:28px;left:50%;transform:translateX(-50%);color:white;background:#172943;border-radius:12px;padding:12px 20px}
+@media(max-width:900px){.kpis{grid-template-columns:1fr 1fr;gap:10px}.bar,main{padding:0 16px}.bar{padding-block:13px}nav{order:3;width:100%}nav button{flex:1;padding:7px}.metric{padding:12px}.metric strong{font-size:22px}.spark{height:20px;bottom:10px;width:30%}.top{margin:20px 0 12px}#content{padding:5px 10px}.head,footer{padding:13px}.panel>.row{padding:14px}td,th{padding:12px}.details{padding:0 12px 12px}}
+@media(max-width:480px){.spark{display:none}.grid{grid-template-columns:1fr}.metric small{font-size:11px}.tools{gap:7px}nav button{font-size:13px}.metric strong small{font-size:11px}.top h1{font-size:23px}}
+
+:root{color-scheme:light dark}
+@media(prefers-color-scheme:dark){
+ body{background:#10141c;color:#e7edf7;--muted:#a5b4cc;--line:#313b4d;--surface:#1a212e;--blue:#3b63dd}
+ header{background:#0c111b;border-bottom:1px solid var(--line)}
+ .panel,.metric,article,section,.head,footer{background:var(--surface)}
+ td,th{border-color:var(--line)}th{background:#151b26;color:#acbbd1}
+ summary,label,.icon{color:#bbc9df}
+ button{background:#252e3e;color:#dbe6fa;border-color:#40506a}
+ button:hover{background:#303f59;color:#fff}
+ .remove{background:none;color:#ffa39a}.remove:hover{background:#482a2b}
+ .badge,.chip{background:#2a3548;color:#ced9ee}
+ .good,#live{background:#103b35;color:#76e6c0}
+ .bad,.error,#live.off{background:#492b2b;color:#ffb4a2}
+ .blue,.symbol{background:#263963;color:#b4caff}
+ .metric svg{color:#8faeff}.spark polyline{filter:brightness(1.4)}
+ #warning:not(:empty){background:#392e1c;border-color:#664e25;color:#ffd28a}
+ dialog{background:#121822}dialog::backdrop{background:#03071199}
+ input,select{color:#e7edf7;background:#111824;border-color:#465671}
+ input::placeholder{color:#92a3bd}.toggle input{background:#566581}
+ #toast:not(:empty){background:#dce8fc;color:#101b2d}
+}
+
+body{--rail:#e5e5ea;--tile:#efeff4;--select:#d6d7dc;--action:#0677ef;background:#f1f1f5}
+header{background:var(--rail);color:inherit}
+.bar{padding:18px;gap:16px}.brand{font-size:18px}.logo{width:32px;height:32px}
+nav button{color:inherit;position:relative;gap:12px}
+nav button.on,nav button:hover{color:inherit;background:var(--select)}
+nav button.on:before{content:"";width:3px;height:16px;position:absolute;left:0;border-radius:6px;background:var(--action)}
+#live:not(.off){background:#d6f2e7;color:#096345}
+.panel,.metric,section,article{border:0;box-shadow:none;border-radius:20px}
+button:not(.remove,.icon){border-color:transparent;border-radius:14px}
+button.primary{background:var(--action)}
+.panel>.row{padding:16px 20px}
+#groups{margin-top:18px}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:14px;margin-top:14px}
+.tiles article{margin:0;padding:15px}
+.tiles h3{overflow-wrap:anywhere}.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:9px 0 15px}
+.choices button{background:var(--tile);text-align:left;display:block;white-space:normal;overflow-wrap:anywhere;font-size:13px;padding:11px}
+.choices button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--action)}
+.choices small{display:block;margin-top:5px}.choices button[aria-pressed=true]:before{content:'✓';float:right;background:var(--action);color:white;width:17px;height:17px;text-align:center;border-radius:50%;font-size:11px}
+#filter{max-width:310px;margin:0}#chart{height:120px;width:100%;padding:0 20px 12px}
+#chart svg{width:100%;height:100%;overflow:visible}
+[hidden]{display:none!important}
+@media(min-width:901px){
+body:not(.embedded){padding-left:202px}
+header{position:fixed;inset:0 auto 0 0;width:202px;border-right:1px solid var(--line)}
+.bar,nav{flex-direction:column;align-items:stretch;justify-content:flex-start}
+.bar{padding:25px 13px;height:100%}.brand{margin:0 9px 16px}nav button{justify-content:flex-start;font-size:15px;padding:12px 14px}
+#live{align-self:flex-start;margin:auto 12px 0}
+main{padding:0 23px}
+}
+@media(max-width:900px){nav{overflow:auto;width:100%}nav button{flex:none}.bar{padding:12px 16px}.top .tools{gap:5px}.top button{padding:7px 9px}}
+@media(prefers-color-scheme:dark){
+body{--rail:#191a20;--tile:#2b2e37;--select:#353944;--surface:#21232b;--action:#3877ed;background:#16171d}
+#live:not(.off){background:#133c41;color:#69e5c4}
+}
+.embedded header,.embedded #title,.embedded #uptime,.embedded #restart,.embedded #disconnect{display:none}
+.embedded .top{justify-content:flex-end;margin:10px 0}.embedded main{padding:0 16px}
+/*LIVE_CSS*/
+</style>
+<header><div class="bar"><button class="flat" id="collapse" title="收起或展开侧栏" aria-label="切换侧栏"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16M5 8h3M5 11h3"/></svg></button><nav><button data-view="all" class="on">仪表盘</button><button data-view="groups">线路选择</button><button data-view="routes">端口映射</button><button data-view="nodes">中转节点</button><button data-view="topology">网络拓扑</button><button data-view="flows">实时连接</button><button data-view="devices">设备同步</button><button data-view="utilities">工具</button></nav><span id="live">正在连接</span></div></header>
+<main>
+<div class="row top"><div><h1 id="title">仪表盘</h1><p id="uptime">正在获取本机状态…</p></div><div id="flowActions" hidden><button id="searchToggle" title="搜索和筛选" aria-label="搜索和筛选"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg></button><button id="historyMenu" title="管理连接" aria-label="管理连接"><svg viewBox="0 0 24 24"><path d="M3 7h11M5 7l1 12h6l1-12M8 10v6M10 10v6M7 7V4h4v3M16 10h5M16 14h5M16 18h3"/></svg></button></div>
+<div id="normalActions" class="tools" style="flex-wrap:wrap"><button id="restart">重启核心</button><button class="remove" id="disconnect">断开全部</button><button data-edit="global" id="global">全局策略</button><button data-edit="new" class="primary" id="new">＋ 新建映射</button></div></div>
+<div id="relayPower" hidden>
+ <div><strong id="powerState" aria-live="polite"></strong><small id="powerHint"></small></div>
+ <button id="powerButton" role="switch" aria-label="端口转发" aria-checked="false"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9M6.6 5.9a8.5 8.5 0 1 0 10.8 0"/></svg><span></span></button>
+</div>
+<div id="kpis" class="kpis"></div><div id="warning"></div>
+<div id="trend" class="panel"><div class="row"><h2>流量趋势</h2><small id="scale"></small><div class="tools"><span style="color:#4682ee">↑ 上传</span><span style="color:#14a288">↓ 下载</span></div></div><div id="chart"></div></div>
+<div id="groups" hidden><div class="row"><p>按映射设置首选中转。直连优先时，只有直连失败才使用中转。</p><div class="tools"><button id="groupCheck">检测节点</button><button data-speed="">测中转带宽</button></div></div><div class="tiles" id="cards"></div><div id="groupRates" class="panel" style="padding:16px"></div></div>
+<!--LIVE-->
+<div class="panel" id="routes"><div class="row"><div class="tools"><h2>端口映射</h2><span class="badge" id="rc"></span></div><small>最近 10 秒 · 双向流量</small></div><div id="routeRows"></div></div>
+<div class="panel" id="nodes"><div class="row"><div class="tools"><h2>中转节点</h2><span class="badge" id="nc"></span></div><div class="tools"><button class="small" id="probe">检测节点</button><button class="small" data-edit="nodes">管理节点</button></div></div><div class="scroll"><table><thead><tr><th>启用 / 节点地址</th><th>端口范围 / 当前</th><th>实时带宽与负载</th><th>节点状态 / 检测结果</th></tr></thead><tbody id="nodeRows"></tbody></table></div></div>
+<div class="row bottom"><small id="cert"></small><small id="sync"></small></div></main>
+<dialog id="drawer"><div class="row head"><h2 id="heading"></h2><button id="close" class="icon" aria-label="关闭">✕</button></div><div id="content"></div><footer class="row"><span id="msg"></span><button id="reset">取消</button><button class="primary" id="save">保存并应用</button></footer></dialog>
+<div id="toast" role="status"></div>
+<script>
+if(!Object.hasOwn)Object.hasOwn=(v,k)=>Object.prototype.hasOwnProperty.call(v,k)
+if(!Array.prototype.at)Object.defineProperty(Array.prototype,'at',{value:function(i){return this[i<0?this.length+i:i]}})
+if(!window.structuredClone)window.structuredClone=v=>JSON.parse(JSON.stringify(v))
+if(!AbortSignal.timeout)AbortSignal.timeout=ms=>{const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}
+const $=id=>document.getElementById(id)
+let c, saved, dirty=false, busy=false
+const esc=v=>String(v??'').replace(/[&<>"']/g,s=>'&#'+s.charCodeAt(0)+';')
+const labels={weighted:'带宽与延迟加权',ordered:'按原顺序',bond:'多路径聚合',parallel:'双路并行',off:'关闭',single:'仅单跳',adaptive:'自适应双跳',auto:'自动',small:'固定小流量',large:'固定大流量',prefer:'直连优先',only:'仅直连',relay:'仅中转',stable:'稳定优先',bandwidth:'带宽优先'}
+function field(title,path,v,type='text',hint=''){
+ return '<label>'+title+'<input type="'+type+'" data-path="'+path+'" value="'+esc(v)+'" placeholder="'+esc(hint)+'"></label>'
+}
+const bulkRoles={auto:'自动',main:'主力',assist:'辅助',backup:'保底'}
+function bulkRoleField(n,k){
+ if(!Object.values(state.rows).some(r=>r.supportsBulkRoles))return ''
+ const options=Object.entries(bulkRoles).map(([v,label])=>'<option value="'+v+'" '+((n.bulkRole||'auto')===v?'selected':'')+'>'+label+'</option>').join('')
+ return '<label>大流量参与策略<select data-path="'+k+'.bulkRole">'+options+'</select><small>主力 → 自动 → 辅助 → 保底。小流量独立选路。'+(n.type==='tcp'?'外部 TCP 仅在建连时选择。':'')+'</small></label>'
+}
+const thresholds={largePct:'大流量 · %',largeSec:'持续秒数',burstPct:'超大流量 · %',burstSec:'持续秒数',spillPct:'开始分流 · %',forcePct:'强制分流 · %',resumePct:'恢复分配 · %',reservePct:'稳定线路预留 · %',fallbackKBps:'未知带宽 · KB/s'}
+function scheduling(p,prefix,local=true){
+ const modes={learn:'自动学习',measured:'仅配置或测速',off:'关闭智能调度'}
+ const options=Object.entries(modes).map(([key,title])=>'<option value="'+key+'" '+(p.schedule===key?'selected':'')+'>'+title+'</option>').join('')
+ return '<details class="schedule"><summary>智能流量调度 · '+(modes[p.schedule]||'继承')+'</summary><p>新策略在建连时生效。映射优先于节点，节点优先于全局。留空继承上一级。</p><div class="grid"><label>带宽来源<select data-path="'+prefix+'.schedule">'+(local?'<option value="">继承</option>':'')+options+'</select></label>'+
+ Object.entries(thresholds).map(([k,title])=>field(title,prefix+'.'+k,p[k],'number',local?'继承':'必填')).join('')+
+ (local?'':field('空闲自动测速 · 小时（-1 关闭）','speedHours',c.speedHours,'number'))+
+ (local||!Object.values(state.rows).some(row=>row.supportsAutoTopology)?'':field('本机自动拓扑 · 分钟（-1 关闭）','topologyMinutes',c.topologyMinutes||5,'number'))+'</div><p>手填 Mbps 优先。自动学习结合 24 小时内测速和近 6 小时业务峰值。自动测速仅限未手填带宽的托管节点，每次最多 8 MiB，外部 TCP 需手动测速。</p></details>'
+}
+function policy(p,prefix,local=false){
+ function select(label,key,choices){
+ const opts=local?['',...choices]:choices
+ return '<label>'+label+'<select data-path="'+prefix+'.'+key+'">'+opts.map(k=>'<option value="'+k+'" '+((p[key]||'')===k?'selected':'')+'>'+(labels[k]||'继承 · '+labels[c.policy[key]||(key==='firstRoute'?'ordered':'auto')])+'</option>').join('')+'</select></label>'
+ }
+ function pin(label,key){
+ const hosts=['auto',...c.relays.filter(n=>n.type!=='tcp'||local&&n.route===c.routes[Number(prefix.split('.')[1])].name).map(n=>n.host)]
+ if(local)hosts.unshift('')
+ return '<label>'+label+'<select data-path="'+prefix+'.'+key+'">'+hosts.map(host=>{
+ const off=c.relays.some(n=>n.host===host&&n.disabled)
+ const text=host===''?'继承 · '+(c.policy[key]==='auto'?'自动':c.policy[key]):host==='auto'?'自动排序':host
+ return '<option value="'+esc(host)+'" '+((p[key]||'')===host?'selected':off?'disabled':'')+'>'+esc(text+(off?' · 已停用':''))+'</option>'
+ }).join('')+'</select></label>'
+ }
+ const bond=Object.values(state.rows).some(row=>row.supportsBond)
+ const extra=bond?select('首连接选择','firstRoute',['ordered','weighted'])+field('聚合路径上限 · 2–8',prefix+'.maxPaths',p.maxPaths,'number',local?'继承':'默认 3')+'<details class="wide"><summary>聚合出口证书'+(p.exitCert||c.policy.exitCert?' · 已配置':' · 未配置')+'</summary>'+field('出口公钥证书 · DER Base64',prefix+'.exitCert',p.exitCert,'text',local?'留空继承全局':'部署聚合出口后填写')+'<p>聚合模式由出口保持目标连接，路径断开时通过其他节点重传。仅适用于托管中转。自动模式连续 5 秒未达到大流量门槛时恢复常规调度，保留稳定路径。出口建连失败时回退普通转发。</p></details>':''
+ const download=Object.values(state.rows).some(row=>'holdLeft' in row)?
+ extra+select('当前连接下载加速','download',bond?['auto','parallel','bond','off']:['auto','parallel','off'])+field('大流量保持上限 · 秒（1–600）',prefix+'.downloadHoldSec',p.downloadHoldSec,'number',local?'继承 · '+(c.policy.downloadHoldSec||60):'默认 60')+
+ '<p class="wide">自适应双跳下，托管单跳连接识别到持续下载后，可通过另一节点接收数据。自动模式优先选带宽更高的辅助节点，双路并行会让两条路径同时传输。原连接继续处理上传。</p>':''
+ return '<div class="grid">'+select('连接方式','direct',['prefer','only','relay'])+select('中转路径','mesh',['adaptive','single'])+select('流量模式','traffic',['auto','small','large'])+select('小流量中转','small',['stable','bandwidth'])+select('大流量中转','large',['stable','bandwidth'])+pin('小流量首选节点','smallNode')+pin('大流量首选节点','largeNode')+field('大流量阈值 · MiB / 10 秒',prefix+'.thresholdMiB',p.thresholdMiB,'number',local?'继承 · '+c.policy.thresholdMiB:'必填')+download+'</div>'+scheduling(p,prefix,local)
+}
+let editTag,view='all',editing,state,historyUp=[],historyDown=[],toastTimer
+const icons={up:'M12 20V4m-7 7 7-7 7 7',down:'M12 4v16m-7-7 7 7 7-7',link:'M3 7h18l-5-5M21 17H3l5 5',node:'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',gear:'M4 7h4m4 0h8M4 17h8m4 0h4M8 4v6h4V4zM12 14v6h4v-6z'}
+const icon=k=>'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[k]+'"/></svg>'
+$('global').insertAdjacentHTML('afterbegin',icon('gear'))
+function size(n){
+ let i=0;while(n>=1024&&i<4){n/=1024;i++}
+ return n.toFixed(i?2:0)+' '+['B','KiB','MiB','GiB','TiB'][i]
+}
+function spark(a,color){
+ if(a.length<2)return ''
+ const max=Math.max(...a,1)
+ return '<svg class="spark" viewBox="0 0 120 36" preserveAspectRatio="none"><polyline stroke="'+color+'" stroke-width="2" fill="none" points="'+a.map((v,i)=>(120-(historyTimes.at(-1)-historyTimes[i])/500)+','+(33-30*v/max)).join(' ')+'"/></svg>'
+}
+const metric=(key,title,value,hint,graph='')=>'<div class="metric"><div class="tools">'+icon(key)+title+'</div><strong>'+value+'</strong><small>'+hint+'</small>'+graph+'</div>'
+const chip=(label,cls='')=>'<span class="chip '+cls+'">'+esc(label)+'</span>'
+const pages={devices:'M3 4h15v7M9 17H3V4m4 16h4m-2-3v3m5-10h7v11h-7zm3 8h1',topology:'M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0m14 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0M10 8l-4 7m8-7 4 7M8 18h8',utilities:icons.gear,all:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',groups:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',routes:icons.link,nodes:icons.node,flows:'M2 12h5l3-8 4 16 3-8h5'}
+document.querySelectorAll('nav button').forEach(b=>{icons[b.dataset.view]=pages[b.dataset.view];b.insertAdjacentHTML('afterbegin',icon(b.dataset.view))})
+/*LIVE_JS*/
+function drawTrend(){
+ const peak=Math.max(...historyUp,...historyDown,1)
+ const line=(a,color)=>'<polyline stroke="'+color+'" fill="none" stroke-width="2" vector-effect="non-scaling-stroke" points="'+a.map((v,i)=>(600-(historyTimes.at(-1)-historyTimes[i])/100)+','+(98-v/peak*94)).join(' ')+'"/>'
+ $('scale').textContent='近 60 秒 · 峰值 '+size(Math.max(...historyUp,...historyDown))+'/s'
+ $('chart').innerHTML='<svg viewBox="0 0 600 100" preserveAspectRatio="none"><path d="M0 5h600M0 36h600M0 67h600M0 98h600" stroke="var(--line)" stroke-dasharray="4 3"/>'+line(historyUp,'#4682ee')+line(historyDown,'#14a288')+'</svg>'
+}
+function groups(s){
+ const nodes=(s.config.relays||[]).filter(n=>!n.disabled)
+ const html=s.config.routes.map((r,i)=>{
+ const t=s.rows[r.listen]
+ const choices=(key,title)=>'<b>'+title+'</b>'+((s.config.relays||[]).some(n=>n.disabled&&n.host===t.policy[key])?'<small class="pinOff">首选 '+esc(t.policy[key])+' 已停用，暂用其他可用线路</small>':'')+'<div class="choices">'+['','auto',...nodes.filter(n=>n.type!=='tcp'||n.route===r.name).map(n=>n.host)].map(host=>{
+ const check=s.checks[host],selected=(r.policy?.[key]||'')===host
+ const note=!host?(s.config.policy[key]==='auto'?'跟随自动排序':s.config.policy[key]):host==='auto'?labels[t.policy[key==='smallNode'?'small':'large']]:!check?'未检测':!check.at?'检测中':check.error?'失败':check.ms+' ms'
+ return '<button data-pin="'+esc(host)+'" data-index="'+i+'" data-key="'+key+'" aria-pressed="'+selected+'">'+esc(!host?'继承全局':host==='auto'?'自动排序':host)+'<small>'+esc(note)+'</small>'+(host&&host!=='auto'?'<small>'+esc(s.interfaces[host]||'')+' · '+(s.bandwidth[host]?.limit?mb(s.bandwidth[host].limit):'带宽未知')+'</small>':'')+'</button>'
+ }).join('')+'</div>'
+ return '<article><div class="row"><h3>'+esc(r.name)+'</h3><button class="small" data-edit="'+i+'">配置</button></div><p>'+esc(r.listen)+' · '+labels[t.policy.direct]+' · '+labels[t.policy.traffic]+'</p><hr>'+choices('smallNode','小流量')+choices('largeNode','大流量')+'<small>当前 · '+esc(Object.keys(t.active).map(k=>k.replace(/^聚合 /,'聚合首连 ')).join(' / ')||t.summary)+'</small></article>'
+ }).join('')
+ patchHTML($('groupRates'),Array.from($('toolRates').children).filter(el=>!el.hasAttribute('data-inactive')).map(el=>el.outerHTML).join(''));patchHTML($('cards'),html)
+}
+$('groupCheck').onclick=()=>$('probe').click()
+async function command(url,body={}){
+ const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(body)})
+ if(!response.ok)throw Error(await response.text())
+}
+async function quick(b){
+ if(busy||!state)return
+ busy=true
+ try{
+ if(b.dataset.close){
+ await command('/api/close?id='+encodeURIComponent(b.dataset.close))
+ await fetchFlows()
+ $('toast').textContent='已断开该连接'
+ }else{
+ const cfg=structuredClone(state.config),r=cfg.routes[Number(b.dataset.index)]
+ r.policy??={}
+ r.policy[b.dataset.key]=b.dataset.pin
+ await command('/api/config',cfg)
+ $('toast').textContent='已保存，新连接按所选策略转发'
+ }
+ }catch(e){$('toast').textContent=e.message}
+ finally{busy=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',3000);refresh()}
+}
+function dashboard(s){
+ const cfg=s.config, rows=Object.values(s.rows),nodes=cfg.relays||[],sum=k=>rows.reduce((a,r)=>a+r[k],0)
+ $('uptime').textContent='已运行 '+Math.floor(s.uptime/3600)+' 小时 '+Math.floor(s.uptime%3600/60)+' 分钟  ·  '+(cfg.interface==='auto'?'自动网卡':cfg.interface||'系统路由')+'  ·  '+labels[cfg.policy.direct]
+ $('warning').textContent=s.warning
+ $('cert').textContent='客户端证书 · '+s.certificate+'　 /　端口轮换 · '+cfg.rotate
+ $('sync').textContent=(streamReady?'实时推送 · ':'备用轮询 · ')+new Date().toLocaleTimeString()
+ $('rc').textContent=rows.length+' 组'
+ $('nc').textContent=nodes.filter(n=>!n.disabled).length+' / '+nodes.length+' 已启用'
+ const stamp=s.sampleAt||Date.now()
+ if(stamp<historyTimes.at(-1)){historyTimes=[];historyUp=[];historyDown=[]}
+ historyTimes.push(stamp);historyUp.push(sum('upRate'));historyDown.push(sum('downRate'))
+ while(historyTimes[0]<stamp-60000){historyTimes.shift();historyUp.shift();historyDown.shift()}
+ drawTrend();updateTools(s);if(view==='topology')drawMesh(s);if(view==='devices'&&s.devices)drawDevices(s.devices);if(view==='groups')groups(s)
+ const direct=rows.reduce((a,r)=>a+(r.active['直连']||0)+(r.active['备用直连']||0),0)
+ patchHTML($('kpis'),metric('link','活跃连接',sum('count'),'直连 '+direct+'　中转 '+(sum('count')-direct))+
+ metric('up','上传速率',size(sum('upRate')).replace(' ',' <small>')+'/s</small>','累计 '+size(sum('upload')),spark(historyUp,'#3e68f1'))+
+ metric('down','下载速率',size(sum('downRate')).replace(' ',' <small>')+'/s</small>','累计 '+size(sum('download')),spark(historyDown,'#08a387'))+
+ metric('node','监听入口',listenerCount(s)+' <small>/ '+rows.length+'</small>','中转端口已分配 '+nodes.filter(n=>n.control&&s.endpoints[n.host]?.includes(':')).length))
+ const opened=new Set([...document.querySelectorAll('details[open]')].map(el=>el.dataset.addr))
+ patchHTML($('routeRows'),cfg.routes.map((r,i)=>{
+ const t=s.rows[r.listen],a=Object.entries(t.active),logs=Object.entries(t.attempts),err=logs.filter(([,v])=>v.error)
+ const summary=a.length?a.map(([k,v])=>chip(k.replace(/^聚合 /,'聚合首连 ')+' × '+v,k.endsWith('直连')?'good':'blue')).join(''):chip(t.summary)
+ const reason=s.forwarding===false?'转发已关闭':t.retry?'直连冷却 '+t.retry+' 秒':t.last?'最近 · '+t.last:'等待连接'
+ const details=logs.map(([k,v])=>'<p class="'+(v.error?'error':'')+'">'+esc(v.at+'　'+k+'　'+v.ms+' ms　'+(v.error||'成功'))+'</p>').join('')
+ const addr=k=>esc(k)+(s.interfaces[k]?' · '+esc(s.interfaces[k]):'')
+ return '<div class="mapping"><div class="mapHead"><span class="symbol">'+icon('link')+'</span><b>'+esc(r.name)+'</b>'+chip(t.summary,t.count?'good':'')+'<button class="small" data-edit="'+i+'">配置</button></div>'+
+ '<div class="mapBody"><div><small>本机入口</small>'+esc(r.listen)+'<small>'+(!r.direct&&!r.alternate?'仅中转':labels[t.policy.direct])+'</small></div>'+
+ '<div><small>目标地址</small>'+(r.direct?addr(r.direct):'服务端指定')+(r.alternate?'<small>备用 '+addr(r.alternate)+'</small>':'')+'</div>'+
+ '<div><small>上行 / 下行</small>↑ '+size(t.upRate)+'/s　↓ '+size(t.downRate)+'/s<small>近 10 秒 · '+size(t.bytes)+'</small></div></div>'+
+ '<div class="mapPath">'+(a.length?summary:'')+chip((t.large?'大':'小')+'流量 · '+labels[t.preference])+(t.holdLeft>0&&t.policy.traffic==='auto'?chip('大流量保持 '+t.holdLeft+' 秒','blue'):'')+(t.next?'<span>'+(t.spill?'负载分流 → ':'中转候选 · ')+esc(t.next)+'</span>':'')+'</div>'+
+ '<details data-addr="'+esc(r.listen)+'" '+(opened.has(r.listen)?'open':'')+'><summary>连接记录与生效策略 · '+esc(reason)+'</summary><p>'+esc('阈值 '+t.policy.thresholdMiB+' MiB · 直连超时 '+(r.directTimeout||cfg.directTimeout)+' · 重试 '+(r.retryAfter||cfg.retryAfter)+' · 上传 '+size(t.upload)+' · 下载 '+size(t.download))+'</p>'+details+'</details></div>'
+ }).join(''))
+ patchHTML($('nodeRows'),nodes.map((n,i)=>{
+ const ep=s.endpoints[n.host],check=s.checks[n.host],error=s.speedError[n.host]||s.nodeErrors[n.host]||check?.error
+ const used=s.bandwidth[n.host]?.down>0||rows.some(r=>Object.keys(r.active).some(k=>k.startsWith('中转 '+n.host+':')||k.startsWith('中转 ['+n.host+']:')))
+ const status=n.disabled?chip('已停用'):s.warning&&n.type!=='tcp'?chip('缺少证书','bad'):used?chip('传输中','good'):error?chip('检测异常','bad'):ep&&n.control?chip(ep==='分配中'?ep:'已分配','blue'):!check?chip('未检测'):!check.at?chip('检测中'):chip('可用 · 空闲','good')
+ const kind=n.type==='tcp'?'外部 TCP · '+esc(n.route):n.control?'控制 '+esc(n.control):'静态'
+ const port=ep?.includes(':')?ep.split(':').pop():'—'
+ const range=n.ports[0]===n.ports[1]?n.ports[0]:n.ports.join(' – ')
+ return '<tr><td><div class="nodeIdentity">'+nodeSwitch(n)+'<div>'+esc(n.host)+'<small>#'+(i+1)+' · '+(n.disabled?'已停用 · ':esc(s.interfaces[n.host]||'自动')+' · ')+kind+(n.bulkRole?' · 大流量'+esc(bulkRoles[n.bulkRole]):'')+'</small></div></div></td><td>'+range+'<small>当前 '+esc(port)+' · 共 '+(n.ports[1]-n.ports[0]+1)+' 个</small></td><td>'+bandwidth(n,s)+nodeTrend(n)+'</td><td>'+(n.disabled?'':status+speedButton(n,s)+results(n,s))+'</td></tr>'+(error?'<tr><td colspan="4" class="details">'+esc(error)+'</td></tr>':'')
+ }).join('')||'<tr><td colspan="4">暂无中转节点</td></tr>')
+
+}
+const toggle=(path,obj)=>'<label class="toggle"><input type="checkbox" data-path="'+path+'.disabled" '+(obj.disabled?'':'checked')+'>启用</label>'
+function render(){
+ c.relays??=[]
+ const box=$('content')
+ if(editing==='global'){
+ $('heading').textContent='全局策略'
+ box.innerHTML='<section><h3>默认选路</h3>'+policy(c.policy,'policy')+'<p>优先直连时只在直连失败后中转。自动模式结合单连接速率和映射近 10 秒流量选路。首选节点繁忙时分流，所有节点满载时优先选择剩余带宽最多的健康节点。原有 TCP 会话保持连接。</p></section><section><h3>连接参数</h3><div class="grid">'+field('主直连网卡','interface',c.interface,'text','auto')+field('直连超时','directTimeout',c.directTimeout)+field('直连重试间隔','retryAfter',c.retryAfter)+field('中转拨号超时','relayTimeout',c.relayTimeout)+field('中转失败降权时长','penalty',c.penalty)+field('端口轮换间隔','rotate',c.rotate)+'</div><p>时长支持 500ms、1s、5m 等格式。auto 自动识别出口，system 跟随系统路由。中转网卡按节点独立选择。</p></section>'
+ }else if(editing==='nodes'){
+ $('heading').textContent='中转节点'
+ box.innerHTML='<section><div class="row"><h3>节点优先顺序</h3><button data-action="add">＋ PortRelay</button><button data-action="tcp">＋ 外部 TCP</button></div><p>稳定优先按列表顺序，带宽优先按剩余可用带宽排序。大流量自动排序时，同级节点剩余带宽达到最高值的 90% 即优先选低延迟。失败节点暂时排在后面。端口范围需与服务端一致。</p></section>'+c.relays.map((n,i)=>{
+ const k='relays.'+i
+ return '<article><div class="row"><div class="tools"><b>#'+(i+1)+'</b>'+toggle(k,n)+'</div><div class="tools"><button class="small" data-action="up" data-i="'+i+'" '+(!i?'disabled':'')+'>上移</button><button class="small" data-action="down" data-i="'+i+'" '+(i===c.relays.length-1?'disabled':'')+'>下移</button><button class="remove" data-action="delete" data-i="'+i+'">移除</button></div></div><div class="grid">'+field('节点地址',k+'.host',n.host)+bulkRoleField(n,k)+field('带宽 · Mbps（0 自动）',k+'.mbps',n.mbps,'number') +field('出口网卡 · 自动 / 指定',k+'.interface',n.interface,'text','auto')+(n.type==='tcp'?field('固定 TCP 端口',k+'.ports.0',n.ports[0],'number')+'<label>关联映射<select data-path="'+k+'.route">'+c.routes.map(r=>'<option '+(r.name===n.route?'selected':'')+'>'+esc(r.name)+'</option>').join('')+'</select></label></div><p>外部 TCP 转发，不使用 PortRelay 控制协议。':'<div class="wide grid">'+field('起始端口',k+'.ports.0',n.ports[0],'number')+field('结束端口',k+'.ports.1',n.ports[1],'number')+field('控制端口 · 留空为静态',k+'.control',n.control,'number')+'</div></div><p>动态模式每次随机绑定一个空闲端口，最多 1000 个候选。静态模式最多 64 个监听。')+'</p>'+scheduling(n,k)+'</article>'
+ }).join('')
+ }else{
+ const r=c.routes[editing],k='routes.'+editing
+ r.policy??={}
+ $('heading').textContent=r.name?'配置映射 · '+r.name:'新建映射'
+ box.innerHTML='<article><div class="row"><h3>TCP 映射</h3>'+toggle(k,r)+'</div><div class="grid">'+field('映射名称',k+'.name',r.name)+field('服务端路由名',k+'.serverRoute',r.serverRoute,'text','默认与映射同名')+field('共享监听入口',k+(r.sharedListen?'.sharedListen':'.listen'),r.sharedListen||r.listen)+'<label>仅本机覆盖入口<input id="localOverride" placeholder="留空跟随共享入口" value="'+esc(r.sharedListen?r.listen:'')+'"></label>'+field('主直连目标 · 全局网卡',k+'.direct',r.direct)+field('备用直连 · 系统路由 / ZeroTier',k+'.alternate',r.alternate)+'</div><p>修改直连目标不会改变服务端配置。关闭入口后，已有连接可以继续传输。</p></article><section><h3>独立策略</h3>'+policy(r.policy,k+'.policy',true)+'<div class="grid">'+field('直连超时',k+'.directTimeout',r.directTimeout,'text','继承 · '+c.directTimeout)+field('失败重试间隔',k+'.retryAfter',r.retryAfter,'text','继承 · '+c.retryAfter)+'</div><p>数值和时长留空继承全局设置。</p></section><button class="remove" data-action="remove">移除此映射</button>'
+ }
+}
+function changed(){dirty=true;$('msg').textContent='有未保存的更改'}
+$('content').oninput=e=>{
+ if(e.target.id==='localOverride'){changed();return}
+ const t=e.target,path=t.dataset.path.split('.'),key=path.pop(),o=path.reduce((v,k)=>v[k],c)
+ if((key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
+ else o[key]=t.type==='checkbox'?!t.checked:t.type==='number'?Number(t.value):t.value
+ changed()
+}
+function closePanel(){
+ if(!busy&&(!dirty||confirm('放弃本次未保存的更改？'))){dirty=false;$('drawer').close()}
+}
+$('close').onclick=$('reset').onclick=closePanel
+$('drawer').oncancel=e=>{e.preventDefault();closePanel()}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b)return
+ if('pin' in b.dataset||b.dataset.close){quick(b);return}
+ const {action,i,edit,view:v}=b.dataset
+ if(v){
+ pagePositions.set(view,[scrollX,scrollY])
+ view=v;document.body.dataset.view=v
+ $('flowActions').hidden=v!=='flows'
+ $('normalActions').hidden=v==='flows'
+ if(v!=='flows')hover=false
+ document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('on',n===b))
+ $('title').textContent=b.textContent
+ for(const k of ['routes','nodes','trend','kpis','flows','groups','topology','devices','utilities'])$(k).hidden=v==='all'?['flows','groups','topology','devices','utilities'].includes(k):k!==v
+ if(v==='flows')drawFlows(true)
+ subscribe()
+ if(v==='groups'&&state)groups(state)
+ $('new').hidden=v==='flows'||v==='utilities'||v==='topology'||v==='devices'
+ $('global').hidden=v==='flows'||v==='utilities'||v==='topology'||v==='devices'
+ $('new').textContent=v==='nodes'?'＋ 新增节点':'＋ 新建映射'
+ window.scrollTo(...(pagePositions.get(v)||[0,0]))
+ }
+ if(edit&&state){
+ editTag=state.versionTag;c=structuredClone(state.config);c.relays??=[];editing=edit;dirty=false;$('msg').textContent='保存后仅影响新连接'
+ if(edit==='new'){
+ if(view==='nodes'){editing='nodes';c.relays.push(newNode())}
+ else editing=c.routes.push({name:'',listen:'127.0.0.1:',direct:''})-1
+ }
+ render();$('drawer').showModal();$('content').scrollTop=edit==='new'&&view==='nodes'?99999:0
+ }
+ if(action){
+ const index=Number(i)
+ if(action==='remove'){
+ if(c.routes.length===1){$('msg').textContent='最后一组映射可关闭启用开关';return}
+ c.routes.splice(editing,1);$('content').textContent='保存后将移除该映射，已有连接不受影响。';changed();return
+ }
+ if(action==='add')c.relays.push(newNode())
+ if(action==='tcp')c.relays.push({type:'tcp',route:c.routes[0].name,host:'',ports:[63821,63821],mbps:0,disabled:true})
+ if(action==='delete')c.relays.splice(index,1)
+ if(action==='up'||action==='down')c.relays.splice(index+(action==='up'?-1:1),0,...c.relays.splice(index,1))
+ changed();render()
+ if(action==='add'||action==='tcp')$('content').scrollTop=99999
+ }
+})
+function newNode(){return {host:'',control:32000,ports:[32001,33000],mbps:0,disabled:true}}
+async function refresh(){
+ if(busy||suspended())return
+ try{
+ const resp=await fetch('/api/state',{signal:AbortSignal.timeout(4000)})
+ const s=await resp.json()
+ if(busy)return
+ if(!streamReady&&!suspended())receiveState(s)
+ }catch{if(streamReady)return;$('live').textContent='连接中断';$('live').className='off'}
+}
+$('save').onclick=async()=>{
+ if(!c||busy)return
+ busy=true;$('content').inert=true;$('reset').disabled=true
+ try{
+ for(const n of c.relays)if(n.type==='tcp'){n.ports[1]=n.ports[0];if(editing!=='nodes'&&editing!=='global'&&c.routes.length===state.config.routes.length&&state.config.routes[editing]?.name===n.route)n.route=c.routes[editing].name}
+ if([...$('content').querySelectorAll('input[type=number]')].some(t=>{const k=t.dataset.path.split('.').pop();return (Object.hasOwn(thresholds,k)&&(t.value!==''||editing==='global')&&Number(t.value)<=0)||(k==='speedHours'&&!Number(t.value))}))throw Error('调度阈值需大于 0，测速间隔填正整数或 -1')
+ if($('localOverride')){
+ const r=c.routes[editing],local=$('localOverride').value.trim(),shared=r.sharedListen||r.listen
+ if(local){r.sharedListen=shared;r.listen=local}else{r.listen=shared;delete r.sharedListen}
+ }
+ if(c.routes.some(r=>!r.listen.trim()))throw Error('请填写本机入口')
+ if(c.routes.some(r=>r.policy?.thresholdMiB===0)||!c.policy.thresholdMiB)throw Error('阈值需大于 0，映射留空继承全局设置')
+ const resp=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save','X-Config-Version':editTag},body:JSON.stringify(c)})
+ if(!resp.ok)throw Error(await resp.text())
+ dirty=false;$('drawer').close();$('toast').textContent='已应用 · 已建立的连接保持原线路'
+ clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',3500)
+ }catch(e){$('msg').textContent=e.message}
+ finally{busy=false;$('content').inert=false;$('reset').disabled=false;refresh()}
+}
+$('probe').onclick=async()=>{
+ $('probe').disabled=true
+ try{
+ const r=await fetch('/api/check',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'}})
+ if(!r.ok)throw Error(await r.text())
+ await refresh()
+ }catch(e){$('msg').textContent=e.message;$('live').textContent='检测请求失败'}
+ finally{$('probe').disabled=false}
+}
+$('restart').onclick=async()=>{
+ if(!state||busy||!confirm('重启核心会断开所有连接，并重新读取磁盘配置和证书。继续吗？'))return
+ const old=state.pid
+ clearTimeout(toastTimer);busy=true;$('restart').disabled=true;$('disconnect').disabled=true
+ $('toast').textContent='正在重启核心…'
+ try{
+ const r=await fetch('/api/restart',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'}})
+ if(!r.ok)throw Error(await r.text())
+ for(let i=0;i<30;i++){
+ await new Promise(resolve=>setTimeout(resolve,400))
+ try{
+ const next=await (await fetch('/api/state',{signal:AbortSignal.timeout(900)})).json()
+ if(next.pid!==old){$('toast').textContent='核心已重启，监听已恢复';historyUp=[];historyDown=[];historyTimes=[];return}
+ }catch{}
+ }
+ throw Error('未检测到新核心，请查看客户端日志')
+ }catch(e){$('toast').textContent=e.message}
+ finally{busy=false;$('restart').disabled=false;$('disconnect').disabled=false;toastTimer=setTimeout(()=>$('toast').textContent='',5000);refresh()}
+}
+$('disconnect').onclick=async()=>{
+ if(!confirm('断开所有 PortRelay 业务连接？本机监听保持开启，后续请求将重新选路。'))return
+ try{
+ const r=await fetch('/api/disconnect',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'}})
+ if(!r.ok)throw Error(await r.text())
+ $('toast').textContent='已断开，等待新连接'
+ }catch(e){$('toast').textContent=e.message}
+ clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',3500);refresh()
+}
+if(new URLSearchParams(location.search).has('app'))document.body.classList.add('mac')
+$('collapse').onclick=()=>document.body.classList.toggle('narrow')
+document.querySelectorAll('nav button').forEach(b=>{b.title=b.textContent})
+document.body.dataset.view='all'
+function switchPage(){const v=location.hash.slice(1);if(Object.hasOwn(pages,v))document.querySelector('nav button[data-view="'+v+'"]').click()}
+window.addEventListener('hashchange',switchPage);switchPage()
+subscribe()
+</script></html>

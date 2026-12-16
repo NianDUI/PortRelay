@@ -1,0 +1,23 @@
+{
+  "mode": "server",
+  "host": "0.0.0.0",
+  "ports": [
+    32001,
+    33000
+  ],
+  "routes": [
+    {
+      "name": "xray",
+      "target": "192.0.2.5:63821"
+    },
+    {
+      "name": "vmess",
+      "target": "192.0.2.5:51836"
+    },
+    {
+      "name": "portrelay-bond-v1",
+      "target": "192.0.2.5:32000"
+    }
+  ],
+  "control": 32000
+}

@@ -1,0 +1,1016 @@
+// Keep live DOM nodes, focus and disclosure state across periodic updates.
+const pagePositions=new Map()
+function patchHTML(root,html){
+ const draft=root.cloneNode(false)
+ draft.innerHTML=html
+ function sync(node,next){
+  if(node.nodeName!==next.nodeName||node.namespaceURI!==next.namespaceURI){
+   node.replaceWith(next.cloneNode(true));return
+  }
+  if(node.nodeType!==1){
+   if(node.nodeValue!==next.nodeValue)node.nodeValue=next.nodeValue
+   return
+  }
+  if(node.isEqualNode(next))return
+  for(const attr of [...node.attributes]){
+   if(!next.hasAttribute(attr.name))node.removeAttribute(attr.name)
+  }
+  for(const attr of next.attributes){
+   if(node.getAttribute(attr.name)!==attr.value)node.setAttribute(attr.name,attr.value)
+  }
+  reconcile(node,next)
+ }
+ function reconcile(parent,source){
+  while(parent.childNodes.length>source.childNodes.length)parent.lastChild.remove()
+  for(let i=0;i<source.childNodes.length;i++){
+   const child=parent.childNodes[i],next=source.childNodes[i]
+   if(child)sync(child,next)
+   else parent.append(next.cloneNode(true))
+  }
+ }
+ const opened=new Set([...root.querySelectorAll('.results[open]')].map(d=>d.dataset.host))
+ for(const d of draft.querySelectorAll('.results'))d.open=opened.has(d.dataset.host)
+ reconcile(root,draft)
+}
+function keepPosition(render){
+ const y=window.scrollY,x=window.scrollX
+ const anchor=y>0?[...document.querySelectorAll('.mapping,#nodeRows tr,#cards article,#groupRates .row,#utilities section')].find(el=>{
+  const rect=el.getBoundingClientRect()
+  return rect.height && rect.bottom>0 && rect.top<innerHeight
+ }):null
+ const before=anchor?.getBoundingClientRect().top
+ render()
+ const offset=anchor?.isConnected?anchor.getBoundingClientRect().top-before:0
+ if(Math.abs(window.scrollY-y-offset)>0.5||window.scrollX!==x)window.scrollTo(x,y+offset)
+}
+let flowData=[],statusKey='all',selectedID='',paused=false,flowRead=0,hover=false,queued=false
+const states={all:'全部',active:'活跃',failed:'失败',closed:'已结束'}
+const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
+const elapsed=s=>[Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':')
+function pathText(r){return [labels[r.rule],r.decision,r.line,r.sideHost?'辅助下载 '+r.sideHost:''].filter(Boolean).join(' → ')}
+function flowDetail(r){
+ const pane=$('flowDetail')
+ pane.hidden=!r
+ if(!r)return
+ const row=(name,v)=>'<div class="pair"><small>'+esc(name)+'</small><span>'+esc(v)+'</span></div>'
+ const events=(r.attempts||[]).map(a=>'<div class="hop"><b>'+esc(a.address)+'</b><p>'+a.ms+' ms · '+esc(a.error||'成功')+'</p></div>').join('')
+ const contributions=(r.paths||[]).map(p=>{
+ const pct=Math.round(100*p.Down/Math.max(1,r.download))
+ return '<div class="hop"><b>'+esc(p.host)+'</b> · '+(p.active?(p.host===r.mainDownload?'当前主力':'在线'):r.end?'已结束':'已释放')+'<p>↓ '+size(p.DownRate)+'/s · ↑ '+size(p.UpRate)+'/s</p><p>下载 '+size(p.Down)+' · '+pct+'%　上传 '+size(p.Up)+'</p><div class="load"><i style="width:'+Math.min(100,pct)+'%"></i></div></div>'
+ }).join('')
+ const hops=[r.source,r.name+' · '+r.listen,labels[r.rule],r.decision,r.line?.replace(/^聚合 /,'聚合首连 '),r.peer].filter(Boolean)
+ patchHTML(pane,'<div class="row"><h3>连接详情</h3><button class="icon" data-dismiss="1">✕</button></div><h3>'+esc(r.target||r.name)+'</h3><p>'+states[r.status]+' · TCP</p><hr><b>连接路径</b><div class="track">'+hops.map(h=>'<div class="hop">'+esc(h)+'</div>').join('')+'</div>'+(contributions?'<hr><b>聚合路径 · 累计下载占比</b>'+(r.end?'':row('当前阶段',r.bulk?'大流量':'常规')+row('当前下载主力',r.mainDownload||'等待数据'))+'<div class="track">'+contributions+'</div>':'')+'<hr><b>地址与流量</b>'+row('建连时选路',r.decision||r.line)+row(r.end?'最后采样分类':'当前流量分类',r.class||'待采样')+(r.decision?'<p>流量分类随速率变化，下载加速保留原 TCP 会话。</p>':'')+(r.sideHost?row('辅助下载节点',r.sideHost+(r.sideActive?' · 使用中':' · 已结束'))+row('辅助通道下载',size(r.sideBytes||0))+row('主通道下载',size(Math.max(0,r.download-(r.sideBytes||0)))):'')+row('大流量阈值',r.thresholdKBps?r.thresholdKBps.toFixed(1)+' KB/s':'—')+row('来源',r.source)+row('入口',r.listen)+row('配置目标',r.target||'由服务端指定')+row('实际对端',r.peer||'—')+row('上传',size(r.upload)+' · '+size(r.upRate)+'/s')+row('下载',size(r.download)+' · '+size(r.downRate)+'/s')+'<hr><b>时间线</b>'+row('开始',new Date(r.start).toLocaleString())+row('建连',r.connected?(r.connected-r.start)+' ms':'—')+row('持续',elapsed(r.seconds))+(r.end?row('结束',clock(r.end)):'')+'<div class="track">'+events+'</div><div class="tools"><button data-only="'+esc(r.name)+'">只看此映射</button>'+(r.status==='active'?'<button class="remove" data-close="'+esc(r.id)+'">断开连接</button>':'')+'</div>')
+}
+function matches(r,term){
+ const fields={host:r.target,ip:[r.target,r.source,r.peer,r.listen].join(' '),exit:[r.line,...(r.paths||[]).map(p=>p.host)].join(' '),rule:pathText(r),net:'tcp',name:r.name}
+ const [key,...rest]=term.split(':')
+ const text=rest.length&&Object.hasOwn(fields,key)?fields[key]:Object.values(fields).join(' ')
+ return String(text).toLowerCase().includes(rest.length&&Object.hasOwn(fields,key)?rest.join(':'):term)
+}
+function drawFlows(force=false){
+ const terms=$('filter').value.toLowerCase().trim().split(/\s+/)
+ const filtered=flowData.filter(r=>terms.every(t=>matches(r,t)))
+ const rows=filtered.filter(r=>statusKey==='all'||r.status===statusKey)
+ patchHTML($('flowTabs'),Object.keys(states).map(k=>'<button class="small '+(statusKey===k?'primary':'')+'" data-status="'+k+'">'+states[k]+' '+(k==='all'?filtered.length:filtered.filter(r=>r.status===k).length)+'</button>').join(''))
+ const selected=rows.find(r=>r.id===selectedID)
+ if(!window.getSelection()?.toString())flowDetail(selected)
+ const box=$('flowRows')
+ const order=new Map()
+ if(!force&&(hover||box.scrollTop>0)){
+ queued=true
+ box.querySelectorAll('tr[data-select]').forEach((tr,i)=>order.set(tr.dataset.select,i))
+ }
+ const compact=[]
+ for(const r of rows){
+ const prev=compact.at(-1)
+ if(r.status==='failed'&&prev?.status==='failed'&&prev.name===r.name&&prev.target===r.target&&r.attempts?.at(-1)?.error===prev.attempts?.at(-1)?.error&&r.start-prev.start<60000&&r.id!==selectedID&&prev.id!==selectedID){
+ compact[compact.length-1]={...r,repeats:(prev.repeats||1)+1}
+ }else compact.push(r)
+ }
+ const value=r=>sortBy==='total'?r.download+r.upload:r[sortBy]
+ compact.sort((a,b)=>{
+ const delta=(order.get(String(a.id))??Infinity)-(order.get(String(b.id))??Infinity)
+ if(delta)return delta
+ const va=value(a),vb=value(b)
+ return (typeof va==='string'?va.localeCompare(vb):va-vb)*sortDir||b.start-a.start
+ })
+ const columns=[['name','映射'],['target','目标'],['line','出口'],['downRate','下载'],['upRate','上传'],['total','流量']]
+ const title=columns.map(([k,n])=>'<th data-sort="'+k+'">'+n+(sortBy===k?(sortDir===1?' ↑':' ↓'):'')+'</th>').join('')
+ const amount=v=>size(v).replace(/ /g,'').replace('iB','B').replace(/\.00(?=[KMG])/,'')
+ const rowsHTML=compact.map(r=>{
+ const line=r.paths?.length?(r.mainDownload||'聚合')+' · '+(r.end?r.paths.length:r.paths.filter(p=>p.active).length)+' 路':(r.line==='直连'?'DIRECT':r.line.replace(/^中转 /,''))+(r.sideActive?' ＋ '+r.sideHost:'')
+ const active=r.status==='active'
+ return '<tr data-select="'+r.id+'" class="'+(r.id===selectedID?'picked ':'')+(active?'':r.status==='failed'?'failed':'ended')+'"><td title="'+esc(r.name)+'">'+esc(r.name)+'</td><td title="'+esc(r.target||r.name)+'">'+esc(r.target||r.name)+(r.repeats?' × '+r.repeats:'')+'</td><td><span class="outlet" title="'+esc(pathText(r))+'">'+esc(line)+'</span></td><td>'+amount(r.downRate)+'/s</td><td>'+amount(r.upRate)+'/s</td><td>'+amount(r.upload+r.download)+'</td><td>'+(active?'<button class="terminate" title="断开此连接" data-close="'+r.id+'"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M5 5l10 10"/></svg></button>':r.status==='failed'?'失败':'—')+'</td></tr>'
+ }).join('')
+ const html='<table><thead><tr>'+title+'<th></th></tr></thead><tbody>'+(rowsHTML||'<tr><td colspan="7" class="emptyFlow">暂无符合条件的连接</td></tr>')+'</tbody></table>'
+ if(box._lastHTML!==html){
+ const top=box.scrollTop,left=box.scrollLeft
+ box.innerHTML=html
+ box._lastHTML=html
+ if(box.scrollTop!==top)box.scrollTop=top
+ if(box.scrollLeft!==left)box.scrollLeft=left
+ }
+ document.documentElement.style.setProperty('--extra',($('flowOptions').offsetHeight+$('flowSearch').offsetHeight)+'px')
+}
+let sortBy='downRate',sortDir=-1
+$('flowRows').addEventListener('click',e=>{
+ if(e.target.closest('button'))return
+ const col=e.target.closest('[data-sort]'),row=e.target.closest('[data-select]')
+ if(col){sortDir=sortBy===col.dataset.sort?-sortDir:-1;sortBy=col.dataset.sort}
+ if(row)selectedID=row.dataset.select===selectedID?'':row.dataset.select
+ drawFlows(true)
+})
+for(const [id,panel] of [['searchToggle','flowSearch'],['historyMenu','flowOptions']]){
+ $(id).onclick=()=>{
+ $(panel).hidden=!$(panel).hidden;$(id).classList.toggle('selected',!$(panel).hidden)
+ if(panel==='flowSearch'&&!$(panel).hidden)$('filter').focus()
+ drawFlows(true)
+ }
+}
+async function fetchFlows(){
+ if(paused||view!=='flows'||suspended())return
+ const seq=++flowRead
+ try{
+ const response=await fetch('/api/connections?history=1')
+ const rows=await response.json()
+ if(seq!==flowRead||paused||view!=='flows')return
+ flowData=rows;drawFlows()
+ }catch{$('flowHint').textContent='读取失败，将自动重试'}
+}
+$('flowRows').onmouseenter=()=>{hover=true}
+$('flowRows').onmouseleave=()=>{hover=false;if(queued&&!$('flowRows').scrollTop){queued=false;drawFlows(true)}}
+$('filter').oninput=()=>drawFlows(true)
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续刷新':'暂停刷新';subscribe()}
+$('clearHistory').onclick=async()=>{
+ if(!confirm('清空已结束和失败的连接记录？活跃连接将保留。'))return
+ await command('/api/clear');flowData=flowData.filter(r=>r.status==='active');drawFlows(true)
+}
+$('flows').addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b)return
+ const d=b.dataset
+ if(d.status)statusKey=d.status
+ else if(d.select)selectedID=d.select
+ else if(d.dismiss)selectedID=''
+ else if(d.only)$('filter').value='name:'+d.only
+ else return
+ drawFlows(true)
+})
+
+function mb(value){return (value||0).toFixed(2)+' Mbps'}
+function nodeSwitch(n){
+ const action=(n.disabled?'启用':'停用')+' '+n.host
+ return '<button class="runSwitch" role="switch" aria-label="'+esc('中转节点 '+n.host)+'" title="'+esc(action)+'" aria-checked="'+!n.disabled+'" data-relay="'+esc(n.host)+'"></button>'
+}
+$('nodeRows').addEventListener('click',async event=>{
+ const button=event.target.closest('button[data-relay]')
+ if(!button||busy||!state)return
+ const cfg=structuredClone(state.config),node=cfg.relays.find(n=>n.host===button.dataset.relay)
+ if(!node)return
+ node.disabled=!node.disabled
+ if(node.disabled){
+  const blocked=cfg.routes.filter(r=>!r.disabled&&((r.policy?.direct||cfg.policy.direct)==='relay'||(!r.direct&&!r.alternate))&&!cfg.relays.some(n=>!n.disabled&&(n.type!=='tcp'||n.route===r.name)))
+  if(blocked.length){
+   clearTimeout(toastTimer)
+   $('toast').textContent=blocked.map(r=>r.name).join('、')+' 至少需要一个中转节点，无法停用'
+   toastTimer=setTimeout(()=>$('toast').textContent='',4500)
+   return
+  }
+ }
+ busy=true
+ button.disabled=true
+ clearTimeout(toastTimer)
+ try{
+  const response=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save','X-Config-Version':state.versionTag},body:JSON.stringify(cfg)})
+  if(!response.ok)throw Error(await response.text())
+  $('toast').textContent=node.host+(node.disabled?' 已停用，已有连接保持原线路':' 已启用，可供新连接使用')
+ }catch(e){$('toast').textContent=e.message}
+ finally{
+  let snapshot
+  try{
+   const r=await fetch('/api/state',{signal:AbortSignal.timeout(3000)})
+   if(r.ok)snapshot=await r.json()
+  }catch{}
+  busy=false;button.disabled=false
+  toastTimer=setTimeout(()=>$('toast').textContent='',3500)
+  if(snapshot)receiveState(snapshot)
+  else refresh()
+ }
+})
+function bandwidth(n,s){
+ if(n.disabled)return '<small>不参与新连接</small>'
+ const x=s.bandwidth[n.host]||{},load=Math.max(x.up||0,x.down||0),percent=x.limit?Math.round(100*load/x.limit):0
+ const cap=x.limit?percent+'%'+(x.forced?' · 强制分流':x.busy?' · 负载分流':''):'上限未知'
+ return '<div class="loadInfo"><b>'+cap+'</b><small><span>↑ '+mb(x.up)+'</span><span>↓ '+mb(x.down)+'</span></small>'+
+ (x.limit?'<div class="load"><i class="'+(x.busy?'high':'')+'" style="width:'+Math.min(100,percent)+'%"></i></div>':'')+'</div>'
+}
+function results(n,s){
+ if(n.disabled)return ''
+ const check=s.checks[n.host],x=s.bandwidth[n.host]||{}
+ const rate=x.mbps?mb(x.mbps):n.mbps?mb(n.mbps)+' 配置':'未测速'
+ const label=check?.at?check.at+' · '+(check.error?'失败':check.ms+' ms'):'未检测'
+ const detail=[x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?'测速 '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'首字节 '+x.firstMS+' ms':'',x.at&&Date.now()/1000-x.at>=86400?'测速结果已过期':''].filter(Boolean)
+ return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc(label)+' · <strong>'+esc(rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
+}
+function speedButton(n,s){
+ return '<button class="small" data-speed="'+esc(n.host)+'" '+(n.disabled||Object.keys(s.testing).length?'disabled':'')+'>'+(s.testing[n.host]?'测速中…':'测速')+'</button>'
+}
+async function measure(host){
+ if(!state||busy)return
+ const node=state.config.relays?.find(n=>n.host===host)
+ const tip=node?.type==='tcp'?'临时启动 mihomo，读取本机 FlClash 中与节点匹配的 VLESS 配置，通过 PortRelay 访问 Cloudflare 下载 256 KiB 测试数据。':'逐台测量 PortRelay 下载速度，每台最多 8 MiB。'
+ if(!confirm(tip+' 继续吗？'))return
+ try{await command('/api/speed?host='+encodeURIComponent(host));await refresh()}
+ catch(e){$('toast').textContent=e.message;setTimeout(()=>$('toast').textContent='',4000)}
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-speed]')
+ if(b)measure(b.dataset.speed)
+})
+function listenerCount(s){
+ return s.config.routes.filter(r=>s.rows[r.listen]?.listening??(!r.disabled&&s.forwarding!==false)).length
+}
+function renderPower(s){
+ const supported=typeof s.forwarding==='boolean'
+ $('relayPower').hidden=$('runtimePrefs').hidden=!supported
+ if(!supported)return
+ const on=s.forwarding
+ const count=listenerCount(s)
+ $('powerState').textContent=on?'转发已开启':'转发已关闭'
+ $('powerHint').textContent=on?(count?count+' 个映射正在监听':'暂无启用的端口映射'):'端口已释放，仍可管理配置'
+ $('powerButton').lastElementChild.textContent=on?'关闭':'开启'
+ for(const id of ['powerButton','toolPower'])$(id).setAttribute('aria-checked',String(on))
+ $('loginRow').hidden=!s.startLabel
+ $('loginLabel').textContent=s.startLabel||'开机自启'
+ $('loginSwitch').setAttribute('aria-checked',String(s.autoStart))
+}
+async function changeRuntime(key){
+ if(!state||busy)return
+ const next=!state[key]
+ if(key==='forwarding'&&!next&&Object.values(state.rows).some(r=>Object.keys(r.active||{}).length)&&!confirm('关闭转发将断开现有连接并停止所有端口监听，继续吗？'))return
+ const buttons=[$('powerButton'),$('toolPower'),$('loginSwitch')]
+ buttons.forEach(b=>b.disabled=true)
+ try{
+  await command('/api/runtime',{[key]:next})
+  const response=await fetch('/api/state',{cache:'no-store'})
+  if(!response.ok)throw Error('无法读取当前状态')
+  receiveState(await response.json())
+ }catch(err){alert(err.message)}
+ finally{buttons.forEach(b=>b.disabled=false)}
+}
+$('powerButton').onclick=$('toolPower').onclick=()=>changeRuntime('forwarding')
+$('loginSwitch').onclick=()=>changeRuntime('autoStart')
+function updateTools(s){
+ const nodes=s.config.relays||[]
+ patchHTML($('toolRates'),nodes.map(n=>'<div '+(n.disabled?'data-inactive ':'')+'class="row rateRow"><div class="nodeName">'+esc(n.host)+'<p>'+esc(s.interfaces[n.host]||'未启用')+'</p></div>'+bandwidth(n,s)+results(n,s)+speedButton(n,s)+'</div>'+(s.speedError[n.host]?'<p class="error">'+esc(s.speedError[n.host])+'</p>':'')).join(''))
+ $('toolInfo').textContent='PID '+s.pid+' · '+s.config.web+' · '+s.certificate
+ $('helper').textContent='外部 VLESS 测速（可选） · '+s.helper.executable+' · '+s.helper.config+' 。仅手动测速期间启动。路径可在配置目录的 speed-helper.json 修改。'
+}
+$('toolProbe').onclick=()=>$('probe').click()
+$('toolSpeed').onclick=()=>measure('')
+$('toolRestart').onclick=()=>$('restart').click()
+$('toolDisconnect').onclick=()=>$('disconnect').click()
+$('export').onclick=()=>{
+ if(!state)return
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(state.config,null,2)],{type:'application/json'}))
+ a.download='portrelay-client.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+}
+$('import').onclick=()=>$('file').click()
+$('file').onchange=async e=>{
+ const f=e.target.files[0]
+ if(!f)return
+ try{
+ if(f.size>1048576)throw Error('文件超过 1 MiB')
+ const cfg=JSON.parse(await f.text())
+ if(!confirm('用导入配置替换当前映射和中转节点？'))return
+ await command('/api/config',cfg)
+ await refresh()
+ $('toast').textContent='配置已应用'
+ }catch(err){$('toast').textContent=err.message}
+ finally{e.target.value='';setTimeout(()=>$('toast').textContent='',5000)}
+}
+
+let stream=null,streamDevices=false,streamMesh=false,streamFlows=false,streamReady=false,previousFrame=null,historyTimes=[]
+const nodeSamples=new Map()
+function recordNodes(s,prev){
+ const t=s.sampleAt
+ if(!t)return
+ if(!prev||prev.pid!==s.pid||t<prev.sampleAt)nodeSamples.clear()
+ const hosts=new Set()
+ for(const n of s.config.relays||[]){
+  const x=s.bandwidth[n.host]
+  if(n.disabled||!x)continue
+  hosts.add(n.host)
+  const a=nodeSamples.get(n.host)||[]
+  if(t!==a.at(-1)?.t)a.push({t,up:x.up||0,down:x.down||0})
+  while(a.length>150||a[0].t<t-60000)a.shift()
+  nodeSamples.set(n.host,a)
+ }
+ for(const h of nodeSamples.keys())if(!hosts.has(h))nodeSamples.delete(h)
+}
+function nodeTrend(n){
+ if(view!=='nodes'||n.disabled)return ''
+ const a=nodeSamples.get(n.host)||[],end=a.at(-1)?.t
+ let peak=0
+ for(const p of a)peak=Math.max(peak,p.up,p.down)
+ const line=k=>'<path class="'+k+'" vector-effect="non-scaling-stroke" d="'+a.map((p,i)=>
+  (i&&p.t-a[i-1].t<3000?'L':'M')+(300-(end-p.t)/200).toFixed(1)+' '+(41-38*p[k]/(peak||1)).toFixed(1)).join(' ')+'"/>'
+ return '<div class="nodeTrend"><svg viewBox="0 0 300 44" preserveAspectRatio="none" aria-label="近 60 秒上传和下载趋势" role="img"><path stroke="var(--line)" d="M0 3H300M0 22H300M0 41H300"/>'+line('up')+line('down')+'</svg><small>近 60 秒 · 峰值 '+mb(peak)+'</small></div>'
+}
+function receiveState(s){
+ if(busy)return
+ const prev=previousFrame,dt=(s.sampleAt-prev?.sampleAt)/1000
+ if(dt>0.1&&dt<3&&prev.pid===s.pid){
+  const rate=(a,b)=>Math.round(Math.max(0,a-b)/dt)
+  for(const [key,r] of Object.entries(s.rows)){
+   const old=prev.rows[key]
+   if(old){r.upRate=rate(r.upload,old.upload);r.downRate=rate(r.download,old.download)}
+  }
+  for(const [host,x] of Object.entries(s.bandwidth)){
+   const old=prev.bandwidth[host]
+   if(old){x.up=rate(x.totalUp,old.totalUp)*8e-6;x.down=rate(x.totalDown,old.totalDown)*8e-6}
+  }
+ }
+ recordNodes(s,prev)
+ if(s.sampleAt)previousFrame=s
+ state=s;renderPower(s)
+ $('live').textContent=s.forwarding===false?'转发已关闭':'核心运行中';$('live').className=s.forwarding===false?'off':''
+ keepPosition(()=>dashboard(s))
+}
+let fallbackTimer=null,pageAway=false
+function suspended(){return window.relaySuspended||document.hidden||pageAway}
+function suspendStream(){
+ stopMesh()
+ clearInterval(fallbackTimer);fallbackTimer=null
+ stream?.close();stream=null;streamReady=false;previousFrame=null;flowRead++
+}
+window.setRelayVisible=visible=>{
+ window.relaySuspended=!visible
+ if(visible)setTimeout(()=>refreshWeb(),500)
+ subscribe()
+}
+function subscribe(){
+ if(view!=='topology')stopMesh()
+ const wantFlows=view==='flows'&&!paused
+ if(suspended()){suspendStream();return}
+ if(fallbackTimer===null)fallbackTimer=setInterval(checkStream,2000)
+ const wantMesh=view==='topology',wantDevices=view==='devices'
+ if(stream&&streamFlows===wantFlows&&streamMesh===wantMesh&&streamDevices===wantDevices)return
+ streamDevices=wantDevices
+ streamMesh=wantMesh
+ stream?.close();streamReady=false;streamFlows=wantFlows
+ if(!window.EventSource){refresh();fetchFlows();return}
+ const source=stream=new EventSource('/api/events'+(wantFlows?'?flows=1':wantMesh?'?mesh=1&flows=1':wantDevices?'?devices=1':''))
+ let closed=[]
+ source.onmessage=e=>{
+  if(source!==stream)return
+  const s=JSON.parse(e.data)
+  streamReady=true
+  if(s.connections){
+   const f=s.connections
+   if(wantMesh)s.mesh.flows=f.active
+   else closed=f.reset?f.closed:closed.concat(f.closed).slice(-2000)
+   delete s.connections
+   if(!paused&&view==='flows'){
+    flowRead++
+    flowData=closed.concat(f.active).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id))
+    drawFlows()
+   }
+  }
+  receiveState(s)
+ }
+ source.onerror=()=>{
+  if(source!==stream)return
+  if(wantMesh)stopMesh()
+  streamReady=false
+  if(source.readyState===EventSource.CLOSED)stream=null
+  refresh();fetchFlows()
+ }
+}
+document.addEventListener('visibilitychange',subscribe)
+window.addEventListener('pagehide',()=>{pageAway=true;suspendStream()})
+window.addEventListener('pageshow',()=>{pageAway=false;subscribe()})
+function checkStream(){
+ if(suspended()||streamReady)return
+ if(!stream&&window.EventSource)subscribe()
+ refresh();fetchFlows()
+}
+
+let meshBusy=false,meshErrors={},meshNote='',meshPick='',meshKey='',meshFilter='all',meshCache=''
+const meshMS=n=>n>0?Math.max(1,Math.round(n))+' ms':'—'
+const meshID=(host,via)=>host+'|'+via
+function meshTraffic(s,key){
+ const byPath=new Map(),direct=new Map()
+ let count=0
+ for(const f of s.mesh?.flows||[]){
+  if(f.listen!==key||!f.connected||f.end)continue
+  count++
+  function add(host,via,up,down,bond=false){
+   const id=meshID(host,via),v=byPath.get(id)||{count:0,up:0,down:0,bond:0,bulk:0,small:0}
+   v.count++;v.up+=up||0;v.down+=down||0
+   if(bond)v.bond++
+   if(f.bulk||f.class?.includes('大流量'))v.bulk++
+   else if(f.class==='小流量')v.small++
+   byPath.set(id,v)
+  }
+  if(f.paths?.length){
+   for(const lane of f.paths)if(lane.active)add(lane.host,'',lane.UpRate,lane.DownRate,true)
+  }else if(f.line.startsWith('中转 ')){
+   const [addr,via='']=f.line.slice(3).split(' → ')
+   add(addr.slice(0,addr.lastIndexOf(':')).replace(/^\[|\]$/g,''),via,f.upRate,f.downRate)
+  }else if(f.line.includes('直连')){
+   const v=direct.get(f.line)||{count:0,up:0,down:0}
+   v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;direct.set(f.line,v)
+  }
+ }
+ return {count,byPath,direct}
+}
+const meshRates=v=>'↓ '+size(v.down||0)+'/s　↑ '+size(v.up||0)+'/s'
+function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
+ const rows=[]
+ for(const host of hosts){
+  const stats=new Map((s.mesh?.paths?.[key]?.[host]||[]).map(x=>[x.via,x]))
+  const live=new Map()
+  for(const [label,count] of Object.entries(active||{})){
+   if(!label.startsWith('中转 '+host+':')&&!label.startsWith('中转 ['+host+']:'))continue
+   const via=label.split(' → ')[1]||''
+   if(via&&!hosts.includes(via))continue
+   live.set(via,(live.get(via)||0)+count)
+  }
+  const vias=new Set(['',...stats.keys(),...live.keys()])
+  for(const id of traffic.byPath.keys())if(id.startsWith(host+'|'))vias.add(id.slice(host.length+1))
+  for(const via of vias){
+   const v=traffic.byPath.get(meshID(host,via))||{}
+   const x=stats.get(via)||{},count=v.count||live.get(via)||0
+   const stale=!!x.at&&now-x.at>300
+   const probe=s.mesh?.probes?.[key]?.[host]
+   const q=!via&&s.mesh?.quality?.[key]?.[host]
+   const quality=q&&now-q.at<300?{...q,fresh:!!q.lastAck&&now-q.lastAck<15}:null
+   const entryError=probe?(now-probe.at<300&&probe.at>=(x.at||0)?probe.error:''):meshErrors[host]
+   const error=entryError||x.error||(!probe&&!x.at&&!via?s.checks?.[host]?.error:'')
+   const status=entryError||(!probe&&!x.at&&!via&&s.checks?.[host]?.error)?'入口异常':stale?'已过期':error?'失败':x.at?'可达':'待检测'
+   const speed=via&&x.mbps>0&&now-x.speedAt<3600?x.mbps:0
+   rows.push({id:meshID(host,via),host,via,x,probe,quality,...v,count,status,error,speed,ok:status==='可达',bad:status==='失败'||status==='入口异常'})
+  }
+ }
+ return rows
+}
+// Duration is for a complete route, not an individual hop.
+const motionStops=[[10,4],[100,3],[500,2],[1024,1.5],[5120,1],[10240,.6]]
+function meshPeriod(bytes){
+ const k=bytes/1024
+ if(!k)return Infinity
+ for(let i=1;i<motionStops.length;i++){
+  const [lo,a]=motionStops[i-1],[hi,b]=motionStops[i]
+  if(k<=hi)return a+(b-a)*Math.max(0,Math.log(k/lo)/Math.log(hi/lo))
+ }
+ return .6
+}
+const reduceMesh=matchMedia('(prefers-reduced-motion: reduce)')
+let meshFrame=0,meshLast=0,meshClock=0,meshDots=new Map(),meshLayout=''
+function stopMesh(){
+ cancelAnimationFrame(meshFrame)
+ meshFrame=meshLast=meshClock=0
+ meshDots.clear();meshReadout=null
+ meshCache=''
+}
+function meshTick(now){
+ meshFrame=0
+ if(suspended()||view!=='topology'||reduceMesh.matches)return
+ // Keep the phase across snapshots and cap the drawing rate on high-refresh displays.
+ if(meshClock&&now<meshClock-1){meshFrame=requestAnimationFrame(meshTick);return}
+ meshClock=Math.max(now,meshClock)+1000/30
+ const dt=Math.min(100,now-meshLast)
+ meshLast=now
+ let running=false
+ for(const d of meshDots.values()){
+  if(!d.speed&&!d.alpha)continue
+  d.alpha=d.speed?Math.min(1,d.alpha+dt/300):Math.max(0,d.alpha-dt/1200)
+  if(d.speed)d.velocity+=(d.speed-d.velocity)*(1-Math.exp(-dt/200))
+  d.phase=(d.phase+d.velocity*dt/1000)%1
+  const pos=d.track.getPointAtLength((d.reverse?1-d.phase:d.phase)*d.length)
+  d.el.setAttribute('transform','translate('+pos.x+' '+pos.y+')')
+  d.el.style.opacity=d.alpha
+  running=true
+ }
+ if(running)meshFrame=requestAnimationFrame(meshTick)
+ else meshLast=meshClock=0
+}
+function animateMesh(){
+ const root=$('meshPaths'),plot=root.querySelector('.routePlot')
+ const layout=plot?.dataset.layout||''
+ if(layout!==meshLayout){
+  if(plot&&!reduceMesh.matches&&plot.animate)plot.animate([{opacity:.15},{opacity:1}],{duration:meshLayout?500:300})
+  meshLayout=layout
+ }
+ if(suspended()||view!=='topology'||reduceMesh.matches)return
+ const dots=new Map(),now=performance.now()
+ for(const track of root.querySelectorAll('.motionTrack')){
+  const key=track.dataset.track
+  for(const dir of ['up','down']){
+   const id=key+dir,speed=1/meshPeriod(+track.dataset[dir]),prev=meshDots.get(id)
+   if(!speed&&!prev?.alpha)continue
+   const d=prev||{phase:dir==='down'?.17:.02,velocity:speed,alpha:0,reverse:dir==='down'}
+   d.speed=speed;d.track=track;d.length=track.getTotalLength()
+   d.el=track.parentNode.querySelector('.dot-'+dir)
+   dots.set(id,d)
+  }
+ }
+ meshDots=dots
+ cancelAnimationFrame(meshFrame)
+ meshClock=0
+ if(!meshLast)meshLast=now
+ meshTick(now)
+}
+reduceMesh.addEventListener('change',()=>{stopMesh();if(view==='topology'&&state?.mesh)drawMesh(state)})
+// Keep readouts on a shared clock, independent of particle animation and UI redraws.
+const meshReadoutMs=2000
+let meshReadout=null
+function updateMeshReadout(key,at,t,traffic){
+ if(!meshReadout||meshReadout.key!==key||at<meshReadout.last||at-meshReadout.last>meshReadoutMs){
+  meshReadout={key,last:at,until:at+meshReadoutMs,values:new Map()}
+ }
+ const clock=meshReadout,dt=at-clock.last,commit=at>=clock.until
+ const next=new Map()
+ function sample(id,up=0,down=0){
+  const v=clock.values.get(id)||{up,down,sumUp:0,sumDown:0,ms:0}
+  v.sumUp+=up*dt;v.sumDown+=down*dt;v.ms+=dt
+  if(commit&&v.ms){
+   v.up=Math.round(v.sumUp/v.ms);v.down=Math.round(v.sumDown/v.ms)
+   v.sumUp=v.sumDown=v.ms=0
+  }
+  next.set(id,v)
+ }
+ sample(key,t.upRate,t.downRate)
+ for(const paths of [traffic.byPath,traffic.direct]){
+  for(const [id,p] of paths)sample(key+id,p.up,p.down)
+ }
+ clock.values=next;clock.last=at
+ if(commit)clock.until=at+meshReadoutMs
+ return clock.until
+}
+function rateText(key,v,cls=''){
+ const value=meshReadout.values.get(key)||v
+ return '<span class="'+cls+'" data-rate-key="'+esc(key)+'" title="每 2 秒更新一次平均速率">'+meshRates(value)+'</span>'
+}
+function meshMap(hosts,rows,pick,r,s,direct){
+ const mobile=$('meshPaths').clientWidth<625
+ const w=mobile?344:790,step=mobile?76:84,half=mobile?78:106
+ const h=Math.max(mobile?244:270,hosts.length*step+24)+(direct.size?62:0)
+ const mid=(h-(direct.size?62:0))/2,cx=w/2,left=cx-half,right=cx+half
+ const start=mobile?30:64,end=w-start,port=mobile?19:25
+ const ys=new Map(hosts.map((host,i)=>[host,mid+(i-(hosts.length-1)/2)*step]))
+ const links=[],selected=[],pins=[],tracks=[]
+ const focus=pick?.via||pick?.host
+ // Each relay owns one row. All curves meet the outer ports of the card.
+ function leg(host,out){
+  const y=ys.get(host)
+  // Spread connections along each endpoint's rim, clear of its caption.
+  const angle=(y-mid)/Math.max(step,(hosts.length-1)*step/2)*.86
+  const anchor=out?end:start,sign=out?-1:1,edge=out?right:left
+  const px=anchor+sign*port*Math.cos(angle),py=mid+port*Math.sin(angle)
+  const run=Math.abs(edge-px)
+  const near=(px+sign*run*.4)+' '+(py+(y-py)*.18)
+  const far=(edge-sign*run*.36)+' '+y
+  return out?'M'+edge+' '+y+' C'+far+' '+near+' '+px+' '+py
+            :'M'+px+' '+py+' C'+near+' '+far+' '+edge+' '+y
+ }
+ function bridge(a,b){
+  const y=ys.get(a),z=ys.get(b),side=y<z?1:-1,x=side===1?right:left
+  const reach=x+side*Math.min(mobile?46:178,(mobile?12:36)+Math.abs(z-y)*(mobile ? .12 : .30))
+  return 'M'+x+' '+(y+side*16)+' C'+reach+' '+(y+side*24)+' '+reach+' '+(z-side*24)+' '+x+' '+(z-side*16)
+ }
+ function wire(path,paths,chosen,failed=false,dim=false){
+  const load=paths.reduce((n,p)=>n+(p.up||0)+(p.down||0),0)
+  const busy=paths.some(p=>p.count)
+  const style=busy?'used':failed?'loss':dim?'dim':''
+  const width=(chosen?3:busy?2.4:1.6)+Math.min(3,Math.log1p(load/1024)*.34)
+  const attrs=' style="stroke-width:'+width.toFixed(2)+'" d="'+path+'"'
+  if(chosen)selected.push('<g class="wireSel '+style+'"><path'+attrs+'/></g>')
+  else links.push('<path class="wire '+style+'"'+attrs+'/>')
+ }
+ function track(id,d,p){
+  tracks.push('<g aria-hidden="true"><path class="motionTrack" fill="none" stroke="none" data-track="'+esc(r.listen+'|'+id)+'" data-up="'+(p.up||0)+'" data-down="'+(p.down||0)+'" d="'+d+'"/><circle class="dot-up" r="4.2"/><circle class="dot-down" r="4.2"/></g>')
+ }
+ function glyph(name,x,y,sz){
+  return icon(name).replace('width="18" height="18"','x="'+(x-sz/2)+'" y="'+(y-sz/2)+'" width="'+sz+'" height="'+sz+'"')
+ }
+ function endpoint(x,name,label,caption,role){
+  const y=mid
+  pins.push('<g transform="translate('+x+' '+y+')" class="mapPin '+role+'"><circle class="disc" r="'+port+'"/>'+glyph(name,0,0,mobile?20:26)+'<text y="'+(port+18)+'">'+label+'</text><text class="subline" y="'+(port+33)+'">'+esc(caption.slice(0,mobile?8:18))+'</text></g>')
+ }
+ for(const [host,y] of ys){
+  const check=s.checks?.[host],entry=host===pick?.host,exit=host===focus
+  const incoming=rows.filter(p=>p.host===host),outgoing=rows.filter(p=>(p.via||p.host)===host)
+  const failed=incoming.length?incoming.some(p=>p.status==='入口异常'):check?.error,external=!s.mesh.capabilities[host]
+  if(incoming.length)wire(leg(host,false),incoming,entry,failed,!check?.at)
+  if(outgoing.length)wire(leg(host,true),outgoing,exit,exit&&pick.bad,!outgoing.some(p=>p.ok))
+  const role=external?'外部 TCP':entry?(exit?'单跳':'入口'):exit?'出口':failed?'入口异常':s.interfaces?.[host]||'中转'
+  const caption=role+' · '+(exit&&!entry?'末段 '+meshMS(pick.x.targetMS):failed?'异常':meshMS(check?.ms))
+  const chosen=entry||exit,cls='mapPin relayCard'+(chosen?' chosen':'')+(failed?' broken':'')
+  const label=host.length>(mobile?15:20)?host.slice(0,mobile?13:18)+'…':host
+  const gx=-half+(mobile?21:29),tx=mobile?17:21
+  pins.push('<g class="'+cls+'" transform="translate('+cx+' '+y+')" data-point="'+esc(host)+'" tabindex="0" role="button" aria-label="'+esc(host+' '+caption)+'"><title>'+esc(host+' · '+(s.mesh.capabilities[host]||'外部 TCP'))+'</title><rect x="'+(-half)+'" y="-28" width="'+2*half+'" height="56" rx="16"/><circle class="disc" cx="'+gx+'" r="'+(mobile?14:18)+'"/>'+glyph('node',gx,0,mobile?17:21)+'<text x="'+tx+'" y="-3">'+esc(label)+'</text><text class="subline" x="'+tx+'" y="15">'+esc(caption)+'</text></g>')
+ }
+ for(const p of rows){
+  if(!ys.has(p.host)||p.via&&!ys.has(p.via))continue
+  const via=p.via?bridge(p.host,p.via):''
+  if(via)wire(via,[p],p===pick,p.bad,!p.ok)
+  if(p.count||meshDots.has(r.listen+'|'+p.id+'up')||meshDots.has(r.listen+'|'+p.id+'down'))track(p.id,leg(p.host,false)+via+leg(p.via||p.host,true),p)
+ }
+ if(direct.size){
+  const path='M'+(start-port)+' '+mid+' Q5 '+(h-25)+' '+(cx-10)+' '+(h-25)+' H'+(cx+10)+' Q'+(w-5)+' '+(h-25)+' '+(end+port)+' '+mid
+  wire(path,[...direct.values()],false)
+  for(const [label,v] of direct)track(label,path,v)
+ }
+ endpoint(start,'devices','本机',r.listen.split(':').at(-1),'origin')
+ endpoint(end,'groups','目标',r.serverRoute||r.name,'destination')
+ const layout=esc(JSON.stringify([hosts,w,h]))
+ return '<div class="netGraph"><svg class="routePlot" data-layout="'+layout+'" viewBox="0 0 '+w+' '+h+'" role="group" aria-label="中转拓扑，点选节点预览路径">'+links.join('')+selected.join('')+tracks.join('')+pins.join('')+'</svg></div>'+
+ '<div class="netLegend"><span>选中</span><span>使用中</span><span>异常</span><span class="flowUp">上传</span><span class="flowDown">下载</span>'+(pick?'<button data-cycle="-1" aria-label="上一条路径">‹</button><button data-cycle="1" aria-label="下一条路径">›</button>':'')+'</div>'
+}
+function meshObservations(p){
+ const q=p.quality,x=p.x
+ const parts=[]
+ const source={manual:'手动检测',auto:'自动检测',business:'业务建连'}
+ const latest=p.status==='入口异常'&&p.probe?p.probe:x
+ if(latest.at)parts.push((source[latest.source]||'路径记录')+' · '+clock(latest.at*1000))
+ if(q?.samples){
+  parts.push('聚合建连成功率 '+Math.round(q.ok*100/q.samples)+'%（'+q.ok+'/'+q.samples+'）')
+  if(q.dialMS>0)parts.push('建连 '+meshMS(q.dialMS))
+  parts.push('最近建连尝试 '+clock(q.lastDial*1000))
+ }
+ if(q?.fresh){
+  parts.push('确认 RTT '+meshMS(q.rtt),'抖动 '+q.jitter.toFixed(1)+' ms',q.slow?'持续高延迟':'延迟正常')
+ }
+ return (parts.length?'<div class="netFoot">'+parts.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>':'')+(q?.error?'<p class="netProblem">聚合建连 · '+esc(q.error)+'</p>':'')
+}
+function meshDetail(p,s,r){
+ const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.serverRoute||r.name
+ const hop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
+ const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%':p.count?'实际连接已建立':'暂无检测记录'
+ return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
+ hop('入口',p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
+ (p.via?hop('出口',p.via+(x.peerPort?' · '+x.peerPort:''),'节点间 '+(p.speed?mb(p.speed):'带宽未知')):'')+
+ hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
+ chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
+ (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
+}
+function drawMesh(s){
+ const select=$('meshRoute'),old=select.value
+ patchHTML(select,s.config.routes.map(r=>'<option value="'+esc(r.listen)+'">'+esc(r.name)+'</option>').join(''))
+ if([...select.options].some(o=>o.value===old))select.value=old
+ const key=select.value,t=s.rows[key],r=s.config.routes.find(r=>r.listen===key)
+ if(meshKey!==key){meshKey=key;meshPick='';meshFilter='all';meshNote='';meshErrors={};meshCache=''}
+ const hosts=[...new Set((s.config.relays||[]).map(n=>n.host).filter(h=>Object.hasOwn(s.mesh?.capabilities||{},h)))]
+ const traffic=meshTraffic(s,key)
+ const managed=hosts.length
+ for(const n of s.config.relays||[])if(n.type==='tcp'&&!n.disabled&&(!n.route||n.route===r?.name)&&!hosts.includes(n.host))hosts.push(n.host)
+ const enabled=t&&r&&!r.disabled&&t.policy.mesh==='adaptive'&&t.policy.direct!=='only'
+ $('meshTest').disabled=!enabled||meshBusy||s.mesh?.probing||!managed
+ $('meshTest').textContent=meshBusy||s.mesh?.probing?'检测中…':'检测路径'
+ select.disabled=meshBusy
+ $('meshNotice').textContent=meshNote
+ const empty= !r?'暂无端口映射':r.disabled?'此映射已停用':!s.mesh?'正在获取拓扑…':''
+ if(empty){stopMesh();meshCache='';patchHTML($('meshPaths'),'<section class="netEmpty">'+empty+'</section>');return}
+ const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
+ const sort=$('meshSort').value
+ const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
+ const signature=JSON.stringify([readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ if(meshCache===signature)return
+ const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
+ const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
+ const list=rows.filter(p=>matches(p,meshFilter))
+ const rank=p=>meshFilter==='error'?(p.bad?0:1):p.count?-1-(p.down||0)-(p.up||0):p.ok?1:p.bad?3:2
+ list.sort((a,b)=>sort==='speed'?b.speed-a.speed:sort==='delay'?((a.ok&&a.x.ms)||Infinity)-((b.ok&&b.x.ms)||Infinity):hosts.indexOf(a.host)-hosts.indexOf(b.host)||Number(!!a.via)-Number(!!b.via)||hosts.indexOf(a.via)-hosts.indexOf(b.via))
+ const pick=list.find(p=>p.id===meshPick)||list.slice().sort((a,b)=>rank(a)-rank(b))[0]
+ const ready=rows.filter(p=>p.ok).length,measured=rows.filter(p=>p.ok||p.bad).length
+ const expired=rows.filter(p=>p.status==='已过期').length
+ const summary=expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
+ const active=s.mesh.flows?traffic.count:Object.values(t.active||{}).reduce((a,b)=>a+b,0)
+ const title=pick?(pick.count?'使用中':'预览')+' · '+(pick.via?'多跳':pick.bond?'聚合':s.mesh.capabilities[pick.host]?'单跳':'外部 TCP'):'路径概览'
+ const heading='<div class="row netHeading"><h3>'+title+'</h3><div class="tools">'+chip('映射 · '+active+' 个连接',active?'blue':'')+rateText(key,{up:t.upRate,down:t.downRate},'chip blue')+'</div></div>'
+ const live=list.filter(p=>p.count).map(p=>{
+  const type=p.bond?'聚合':p.via?'多跳':s.mesh.capabilities[p.host]?'单跳':'外部 TCP'
+  const stage=p.bulk&&p.small?'混合':p.bulk?'大流量':p.small?'小流量':p.up||p.down?'传输中':'已连接'
+  const mode=type+' · '+stage
+  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,r.direct||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
+ })
+ if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
+  live.push('<div><span>'+esc(label)+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
+ }
+ const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':''
+ const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>p.host===h||p.via===h))
+ const direct=['all','live'].includes(meshFilter)?traffic.direct:new Map()
+ const diagram=pick||direct.size?meshMap(visible,list,pick,r,s,direct)+(pick?meshDetail(pick,s,r):''):'<p class="netEmpty">'+(meshFilter==='live'?'当前没有使用中的路径':'当前分类暂无路径')+'</p>'
+ const toolbar=Object.keys(filters).map(f=>'<button data-net-filter="'+f+'" aria-pressed="'+(f===meshFilter)+'">'+filters[f]+' '+(rows.filter(p=>matches(p,f)).length+(['all','live'].includes(f)?traffic.direct.size:0))+'</button>').join('')
+ const labels=['入口','出口','路径耗时','节点间带宽','状态']
+ const table=list.map(p=>{
+  const status=p.count?p.count+' 连接':!s.mesh.capabilities[p.host]&&!p.bad?'外部 TCP':p.status
+  const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
+  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',p.speed?mb(p.speed):'—')+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
+ }).join('')
+ patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
+ (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
+ '<p class="netHint">实时流量按映射统计，聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured?' 点击「检测路径」获取实测数据。':'')+'</p>')
+ meshCache=signature
+ animateMesh()
+}
+function selectMapItem(e){
+ const b=e.target.closest('button,[data-point]')
+ if(!b||!state?.mesh)return
+ const {netFilter,netId,point,cycle}=b.dataset
+ if(netFilter){meshFilter=netFilter;meshPick=''}
+ if(netId||b.dataset.netLive)meshPick=netId||b.dataset.netLive
+ if(cycle||point){
+  const items=[...$('meshPaths').querySelectorAll('[data-net-id]')]
+  const current=items.findIndex(el=>el.getAttribute('aria-pressed')==='true')
+  if(cycle&&items.length)meshPick=items[(current+Number(cycle)+items.length)%items.length].dataset.netId
+  if(point){
+   const key=$('meshRoute').value
+   const paths=meshRows(state,key,[...new Set(items.map(el=>el.dataset.netId.split('|')[0]))],state.rows[key].active,Date.now()/1000)
+   const choices=paths.filter(p=>(p.host===point||p.via===point)&&items.some(el=>el.dataset.netId===p.id))
+   const weight=p=>p.count?0:p.ok?1:p.bad?3:2
+   choices.sort((a,b)=>weight(a)-weight(b)||Number(b.host===point)-Number(a.host===point))
+   const currentID=items[current]?.dataset.netId
+   const pos=choices.findIndex(p=>p.id===currentID)
+   if(choices.length){meshPick=choices[(pos+1)%choices.length].id}
+  }
+ }
+ drawMesh(state)
+ if(netId&&$('meshPaths').getBoundingClientRect().top<0)$('meshPaths').scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})
+}
+$('meshPaths').onclick=selectMapItem
+$('meshPaths').onkeydown=e=>{
+ if(e.target.closest('[data-point]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectMapItem(e)}
+}
+if(window.ResizeObserver)new ResizeObserver(()=>{if(view==='topology'&&state?.mesh)drawMesh(state)}).observe($('meshPaths'))
+$('meshSort').onchange=()=>drawMesh(state)
+$('meshRoute').onchange=()=>{meshNote='';meshErrors={};drawMesh(state)}
+$('meshTest').onclick=async()=>{
+ if(meshBusy)return
+ const key=$('meshRoute').value
+ meshBusy=true;meshNote='正在检测入口、出口和目标…';meshErrors={};drawMesh(state)
+ try{
+ const resp=await fetch('/api/topology?listen='+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}',signal:AbortSignal.timeout(21000)})
+ if(!resp.ok)throw Error(await resp.text())
+ const rows=(await resp.json())||[]
+ if(key!==$('meshRoute').value)return
+ if(state.mesh?.paths){
+  const snapshot=state.mesh.paths[key]||{}
+  for(const row of rows)if(!row.error&&row.paths)snapshot[row.entry]=row.paths
+  state.mesh.paths[key]=snapshot
+ }
+ let ok=0,total=0
+ for(const r of rows){if(r.error)meshErrors[r.entry]=r.error;for(const p of r.paths||[]){total++;if(!p.error)ok++}}
+ const failed=Object.keys(meshErrors).length
+ meshNote=clock(Date.now())+' · '+(total?ok+' / '+total+' 条路径可达':'未返回路径')+(failed?' · '+failed+' 个入口检测失败':'')
+ }catch(e){meshNote=e.message}
+ finally{meshBusy=false;drawMesh(state)}
+}
+
+let syncInfo=null,syncWorking=false,inviteTimer
+const syncButton=(action,label,attrs='')=>'<button data-sync="'+action+'" '+attrs+'>'+label+'</button>'
+function configPreview(c){
+ if(!c)return ''
+ return '<details class="syncPreview"><summary>查看待应用配置 · '+c.routes.length+' 组映射 · '+(c.relays?.length||0)+' 个节点</summary><pre>'+esc(JSON.stringify(c,null,2))+'</pre></details>'
+}
+function deviceDetails(d){
+ const os={darwin:'macOS',android:'Android',windows:'Windows',linux:'Linux',ios:'iOS'}
+ const platform=d.OS||d.BuildLabel?.split('-')[0]
+ const core=d.CoreVersion||d.BuildLabel?.split(' ')[1]
+ return '<p class="deviceMeta">'+esc([os[platform]||platform||'系统未知','应用 '+(d.AppVersion||'未上报'),'核心 '+(core||'未上报')].join('　·　'))+'</p>'
+}
+function deviceDate(at){return at?new Date(at*1000).toLocaleString():'未上报'}
+function drawDevices(d){
+ if(syncWorking)return
+ const key=JSON.stringify([d,state.config.relays?.map(n=>n.host),Math.floor(Date.now()/10000)])
+ if(syncInfo?.key===key)return
+ syncInfo={...d,key}
+ const admin=d.Owner,paired=d.Enabled&&!d.Pending
+ if(paired&&$('updates').hidden)setTimeout(()=>refreshWeb(),500)
+ $('updates').hidden=!paired
+ $('joinBox').hidden=d.Enabled
+ $('scanPair').hidden=!location.search.includes('android')
+ if(!$('deviceName').value)$('deviceName').value=d.Name||''
+ const nodes=(state.config.relays||[]).filter(n=>n.control&&!n.disabled)
+ $('newCenter').hidden=!nodes.length
+ patchHTML($('syncHost'),nodes.map(n=>'<option>'+esc(n.host)+'</option>').join(''))
+ const title=d.Pending?'等待确认':!d.Enabled?'尚未配对':d.Conflict?'版本冲突':d.Offline?'离线或副本模式':'同步已启用'
+ const role=admin?'管理设备':d.Writer?'可编辑':'只读'
+ patchHTML($('syncHead'),'<div class="row"><h3>'+esc(d.Name)+'</h3>'+chip(title,d.Offline||d.Conflict?'bad':paired?'good':'')+'</div>'+
+ (d.SupportsDeviceNames?deviceDetails(d)+(paired?'<p>最近同步 · '+deviceDate(d.Last)+'</p>':''):'')+
+ (d.Enabled?'<p>'+esc(d.Hub)+' · '+(d.Pending?'申请中':role+' · 本机 v'+d.Version+' / 共享 v'+d.Remote)+'</p>':'')+
+ (d.ID?'<p>本机指纹 · <code>'+esc(d.ID.slice(0,16))+'</code></p>':'')+
+ (d.Replicas?.length?'<p>只读副本 · '+esc(d.Replicas.join(' · '))+'</p>':'')+
+ '<p>'+esc(d.Message||'请在管理设备上生成一次性配对码')+'</p>')
+ patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
+ let html=''
+ if(d.Conflict)html+='<section><h3>选择保留的版本</h3>'+configPreview(d.Preview)+'<div class="tools">'+syncButton('download','使用共享版本')+(d.Writer?syncButton('push','发布本机版本'):'')+'</div></section>'
+ const devices=(d.Devices||[]).sort((a,b)=>Number(b.Pending)-Number(a.Pending)||a.ID.localeCompare(b.ID))
+ if(devices.some(x=>x.Pending))hideInvitation()
+ if(admin){
+ html+='<section><h3>设备与申请</h3>'+(devices.map(x=>{
+ const seen=d.LastSeen?.[x.ID]
+ const status=x.Pending?(x.Proposal?'申请上传并发布':'申请下载'):(x.Writer?'可编辑':'只读')
+ const args='data-id="'+esc(x.ID)+'"'
+ const online=!seen||d.Offline?'状态未知':Date.now()/1000-seen<120?'在线':'离线'
+ const alias=x.Alias?'<p>设备名称 · '+esc(x.Name)+'</p>':''
+ const details=deviceDetails(x)+'<p>最近在线 · '+deviceDate(seen)+'<br>最近同步 · '+deviceDate(x.LastSync)+'</p>'
+ const edit=d.SupportsDeviceNames&&!x.Pending?syncButton('alias',x.Alias?'修改备注':'设置备注',args):''
+ return '<div class="deviceLine"><div class="row"><b>'+esc(x.Alias||x.Name||x.OS)+'</b><div class="deviceBadges">'+(!x.Pending?chip(online,online==='在线'?'good':''):'')+chip(status,x.Pending?'blue':'good')+'</div></div>'+alias+details+'<p>指纹 · <code>'+esc(x.ID.slice(0,16))+'</code></p>'+configPreview(x.Proposal)+'<div class="tools">'+edit+(x.Pending?syncButton('approve','批准 · 后续只读',args)+syncButton('approve','批准 · 双向同步',args+' data-writer="1"'):'')+syncButton('revoke',x.Pending?'拒绝':'撤销授权',args+' class="remove"')+'</div></div>'
+ }).join('')||'<p>暂无其他设备</p>')+'</section>'
+ html+='<section><h3>共享版本</h3>'+(d.History||[]).map(v=>'<div class="row deviceLine"><span>v'+v.Version+' · '+esc(v.Author)+'<p>'+esc(new Date(v.At*1000).toLocaleString())+'</p></span>'+(v.Version===d.Remote?chip('当前版本','good'):syncButton('rollback','恢复','data-version="'+v.Version+'"'))+'</div>').join('')+'</section>'
+ }
+ patchHTML($('syncRecords'),html)
+}
+function hideInvitation(){
+ clearTimeout(inviteTimer);$('inviteBox').hidden=true;$('inviteQR').removeAttribute('src');$('inviteText').value=''
+}
+$('hideInvite').onclick=hideInvitation
+$('scanPair').onclick=()=>location.href='portrelay://scan'
+window.receivePairCode=code=>{$('pairToken').value=code;$('syncFeedback').textContent='已扫描，请选择同步方向并申请配对'}
+function editName(action,id){
+ const alias=action==='alias',editor=$('deviceEditor'),input=$('deviceInput')
+ const device=alias?syncInfo.Devices.find(x=>x.ID===id):syncInfo
+ if(!device)return
+ editor.dataset.action=action;editor.dataset.id=id||''
+ $('deviceEditorTitle').textContent=alias?'设备备注':'修改本机名称'
+ $('deviceHint').textContent=alias?device.Name+' · 仅管理端显示，留空清除备注':'最多 40 个字符，改名不影响设备授权'
+ $('deviceError').textContent=''
+ $('defaultName').hidden=alias
+ input.required=!alias;input.value=alias?device.Alias||'':device.Name
+ editor.showModal();input.select()
+}
+$('defaultName').onclick=()=>{$('deviceInput').value=syncInfo.SystemName||''}
+$('cancelName').onclick=()=>$('deviceEditor').close()
+$('deviceEditor').oncancel=e=>{if(syncWorking)e.preventDefault()}
+$('deviceForm').onsubmit=async e=>{
+ e.preventDefault()
+ if(syncWorking)return
+ const editor=$('deviceEditor'),{action,id}=editor.dataset,name=$('deviceInput').value.trim()
+ if(action==='rename'&&!name){$('deviceError').textContent='请输入设备名称';return}
+ syncWorking=true;$('saveName').disabled=$('cancelName').disabled=true
+ try{
+  const resp=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify({Action:action,ID:id,Name:name})})
+  if(!resp.ok)throw Error(await resp.text())
+  editor.close()
+  $('syncFeedback').textContent=action==='rename'?'本机名称已保存':name?'设备备注已保存':'设备备注已清除'
+ }catch(err){$('deviceError').textContent=err.message}
+ finally{syncWorking=false;$('saveName').disabled=$('cancelName').disabled=false;syncInfo=null}
+ const resp=await fetch('/api/sync')
+ if(resp.ok)drawDevices(await resp.json())
+}
+$('devices').onclick=async e=>{
+ const b=e.target.closest('button[data-sync]')
+ if(!b||syncWorking)return
+ const {sync:action,id,version,writer}=b.dataset
+ if(action==='rename'||action==='alias'){editName(action,id);return}
+ const x={Action:action,ID:id,Writer:!!writer,Version:Number(version||0),Base:syncInfo?.Remote||0}
+ if(action==='join'||action==='setup')x.Name=$('deviceName').value
+ if(action==='setup')x.Host=$('syncHost').value
+ if(action==='join'){x.Code=$('pairToken').value.trim();x.Direction=$('pairDirection').value}
+ const proposal=syncInfo?.Devices?.find(d=>d.ID===id)?.Proposal
+ const warnings={approve:'请核对两端显示的指纹。'+(proposal?'批准后将用该设备提交的配置替换共享配置并同步到其他设备。':'')+(writer?'允许此设备后续自动发布配置。':'后续只允许此设备下载配置。'),revoke:'拒绝或撤销此设备的后续访问？已建立的业务连接不会被切断。',setup:'将本机配置发布到所选节点，并将其他托管节点设为只读副本？',push:'使用本机版本覆盖当前共享配置？',download:'用共享配置替换本机的未发布更改？',rollback:'恢复为 v'+version+' 并发布为新版本？'}
+ if(warnings[action]&&!confirm(warnings[action]))return
+ syncWorking=true;$('syncFeedback').textContent='处理中…';b.disabled=true
+ try{
+ const resp=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(x)})
+ if(!resp.ok)throw Error(await resp.text())
+ const result=await resp.json()
+ if(result?.qr){hideInvitation();$('inviteBox').hidden=false;$('inviteQR').src='data:image/png;base64,'+result.qr;$('inviteText').value=result.code;inviteTimer=setTimeout(hideInvitation,300000)}
+ if(action==='join')$('pairToken').value=''
+ $('syncFeedback').textContent=''
+ }catch(err){$('syncFeedback').textContent=err.message}
+ finally{b.disabled=false;syncWorking=false;syncInfo=null;const r=await fetch('/api/sync');if(r.ok)drawDevices(await r.json())}
+}
+
+async function checkRelease(download){
+ const check=$('checkRelease'),get=$('getRelease'),open=$('openRelease'),status=$('releaseStatus')
+ check.disabled=true;get.hidden=open.hidden=true
+ status.textContent=download?'正在下载并校验安装包…':'正在检查本机和节点版本…'
+ try{
+  const r=await fetch('/api/sync',{method:'POST',headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:download?'getUpdate':'checkUpdate'})})
+  if(!r.ok)throw Error(await r.text())
+  const d=await r.json()
+  status.textContent='应用 · '+d.local+' · '+d.status+'\n转发核心 · '+d.core+(d.newCore?' → '+d.newCore:'')+'  ·  策略 v'+d.rules+(d.last?'\n'+d.last:'')+'\n'+d.nodes
+  $('upgradeCore').hidden=!d.newCore
+  $('rollbackCore').hidden=!d.rollback
+  $('rollbackRules').hidden=!d.ruleRollback
+  get.hidden=!d.available
+  if(d.file){
+   open.hidden=false
+   open.href=/^\?(android|app)/.test(location.search)?'portrelay://install':'/api/package'
+   open.textContent=location.search.includes('android')?'打开系统安装器':'保存安装包 · '+d.file
+  }
+ }catch(e){status.textContent=e.message}finally{check.disabled=false}
+}
+$('checkRelease').onclick=()=>checkRelease(false)
+$('getRelease').onclick=()=>checkRelease(true)
+
+let webChecking=false,webChecked=0,webPending=false
+function applyWebUpdate(){
+ if(!webPending||suspended()||dirty||busy||syncWorking||document.querySelector('dialog[open]')||!$('inviteBox').hidden||$('pairToken').value||document.activeElement.matches('input,textarea,select'))return
+ const u=new URL(location.href)
+ u.searchParams.set('ota',Date.now())
+ u.searchParams.delete('builtin')
+ location.replace(u.href)
+}
+async function refreshWeb(manual=false,reset=false){
+ if(webChecking||(!manual&&(suspended()||new URLSearchParams(location.search).has('builtin'))))return
+ if(!manual&&Date.now()-webChecked<900000){applyWebUpdate();return}
+ webChecking=true
+ const status=$('webStatus')
+ if(manual)status.textContent='正在检查页面…'
+ try{
+  if(!manual){
+   const d=await (await fetch('/api/sync')).json()
+   if(!d.Enabled||d.Pending)return
+  }
+  const r=await fetch('/api/sync',{method:'POST',headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:reset?'webReset':'webUpdate'})})
+  if(!r.ok)throw Error(await r.text())
+  const d=await r.json()
+  webChecked=Date.now()
+  // The cache may already have been refreshed by another window or the core.
+  webPending=webPending||manual||!!d.changed
+  status.textContent=webPending?'页面已就绪，结束编辑后自动刷新':d.source+' · '+d.version+' · 策略 v'+d.rules
+  applyWebUpdate()
+ }catch(e){if(manual)status.textContent=e.message}finally{webChecking=false}
+}
+$('checkWeb').onclick=()=>refreshWeb(true)
+$('resetWeb').onclick=()=>refreshWeb(true,true)
+window.addEventListener('pageshow',()=>refreshWeb())
+document.addEventListener('visibilitychange',()=>refreshWeb())
+window.addEventListener('hashchange',applyWebUpdate)
+document.addEventListener('close',()=>setTimeout(applyWebUpdate,200),true)
+
+document.addEventListener('focusout',()=>{if(webPending)setTimeout(applyWebUpdate,250)})
+
+for(const id of ['upgradeCore','rollbackCore','rollbackRules']){
+ $(id).onclick=async()=>{
+  if(!confirm(id==='rollbackRules'?'切换到上一版调度策略？':'切换核心会保留现有转发连接，新连接可能需要短暂重试。继续吗？'))return
+  const status=$('releaseStatus')
+  $(id).disabled=true
+  status.textContent=id==='upgradeCore'?'正在下载并校验核心…':'正在切换…'
+  try{
+   const r=await fetch('/api/sync',{method:'POST',headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:id})})
+   if(!r.ok)throw Error(await r.text())
+   const d=await r.json()
+   if(d?.switch){status.textContent='正在切换并检查新核心…';await new Promise(resolve=>setTimeout(resolve,3000))}
+   await checkRelease(false)
+  }catch(e){status.textContent=e.message}finally{$(id).disabled=false}
+ }
+}
+
+// Keep the existing page controls as the source of truth on phones.
+const phoneTabs={all:'仪表盘',groups:'线路',routes:'映射',flows:'连接',utilities:'工具'}
+const phoneMore={nodes:'中转节点',topology:'网络拓扑',devices:'设备同步'}
+const phoneLink=([k,name])=>'<button data-page="'+k+'"><span>'+icon(k)+'</span>'+name+'</button>'
+$('utilities').insertAdjacentHTML('afterbegin','<div id="phoneMore">'+Object.entries(phoneMore).map(phoneLink).join('')+'</div>')
+document.body.insertAdjacentHTML('beforeend','<div id="phoneDock" role="navigation" aria-label="页面">'+Object.entries(phoneTabs).map(phoneLink).join('')+'</div>')
+$('title').insertAdjacentHTML('beforebegin','<button id="phoneBack" aria-label="返回工具"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12H4m8-8-8 8 8 8"/></svg></button>')
+$('normalActions').insertAdjacentHTML('beforebegin','<div id="phoneActions"><button data-page="devices" aria-label="设备同步">'+icon('devices')+'</button><button data-page="topology" aria-label="网络拓扑">'+icon('topology')+'</button></div>')
+function phoneNavigate(k){
+ const tab=document.querySelector('nav [data-view="'+k+'"]')
+ if(!tab)return
+ if(k===view){window.scrollTo(0,0);return}
+ tab.click()
+}
+function phoneHighlight(k){
+ const more=Object.hasOwn(phoneMore,k)
+ $('phoneBack').hidden=!more
+ document.querySelectorAll('#phoneDock button').forEach(b=>{
+  if(b.dataset.page===(more?'utilities':k))b.setAttribute('aria-current','page')
+  else b.removeAttribute('aria-current')
+ })
+}
+phoneHighlight('all')
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b)return
+ if(b.dataset.view)phoneHighlight(b.dataset.view)
+ if(b.dataset.page)phoneNavigate(b.dataset.page)
+})
+$('phoneBack').onclick=()=>phoneNavigate('utilities')
+window.portRelayBack=()=>{
+ if($('drawer').open)closePanel()
+ else if(view==='flows'&&selectedID){selectedID='';drawFlows(true)}
+ else if(Object.hasOwn(phoneMore,view))phoneNavigate('utilities')
+ else if(view!=='all')phoneNavigate('all')
+ else return false
+ return true
+}
+
+// Older WebView builds can report light mode even when the native theme is dark.
+if(new URLSearchParams(location.search).has('android')){
+ const style=document.querySelector('style'),css=style.textContent
+ window.portRelayTheme=dark=>{
+  const mode=dark?'dark':'light'
+  if(document.documentElement.style.colorScheme===mode)return
+  document.documentElement.style.colorScheme=mode
+  style.textContent=css.split('(prefers-color-scheme:dark)').join(dark?'(min-width:0px)':'(max-width:0px)')
+ }
+ const theme=new URLSearchParams(location.search).get('theme')
+ if(theme)window.portRelayTheme(theme==='dark')
+}

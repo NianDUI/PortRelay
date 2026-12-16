@@ -1,0 +1,5 @@
+<resources>
+ <color name="relay_ink">#0E0E0E</color>
+ <color name="relay_top">#FFFFFF</color>
+ <color name="relay_bottom">#EDEDED</color>
+</resources>

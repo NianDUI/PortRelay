@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.portrelay" android:versionCode="16" android:versionName="1.1.11">
+ <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+ <uses-feature android:name="android.hardware.camera" android:required="false"/>
+ <application android:label="PortRelay" android:enableOnBackInvokedCallback="false" android:allowBackup="false" android:usesCleartextTraffic="true" android:extractNativeLibs="true" android:theme="@style/RelayTheme" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
+  <receiver android:name=".Boot" android:exported="false">
+   <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+  </receiver>
+  <provider android:name=".UpdateProvider" android:authorities="local.portrelay.update" android:exported="false" android:grantUriPermissions="true"/>
+  <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|uiMode">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <activity android:name=".Scan" android:exported="false" android:screenOrientation="portrait"/>
+  <service android:name=".Relay" android:exported="false" android:foregroundServiceType="specialUse">
+   <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User enabled local TCP port mappings"/>
+  </service>
+ </application>
+</manifest>

@@ -1,0 +1,787 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sort"
+	"sync"
+	"time"
+)
+
+// Both endpoints run the same bounded sliding window in each direction.
+// Only the session loop changes the window or decides where bytes are sent.
+const bondRoute = "portrelay-bond-v1"
+const bondBlock = 16384
+const bondWindow = 96
+const bondAckGroup = 8
+const bondAck = ^uint32(0)
+
+type bondHello struct {
+	weight          float64
+	Role            bulkRole `json:"role,omitempty"`
+	Stable          string
+	Reserve         int
+	ID, Route, Host string
+	Bulk            bool
+	Prefer          string
+	Join            bool
+	Mbps            float64
+}
+type bondLane struct {
+	reported time.Time
+	role     bulkRole
+	progress time.Time
+	reserve  float64
+	ackBytes int64
+	lastAck  time.Time
+	net.Conn
+	host            string
+	meter           *capacity
+	out             chan chunk
+	done            chan struct{}
+	flushed         chan struct{}
+	inFlight        int
+	rtt             time.Duration
+	rate            float64
+	sent            int
+	share, finish   float64
+	preferred, bulk bool
+}
+type bondEvent struct {
+	lane *bondLane
+	chunk
+	ack, failed bool
+	early       bool
+}
+type pendingBlock struct {
+	chunk
+	lane *bondLane
+	at   time.Time
+}
+type bondSession struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	joins  chan *bondLane
+	events chan bondEvent
+	local  net.Conn
+	f      *flow
+}
+
+func newBond(ctx context.Context, local net.Conn, f *flow) *bondSession {
+	ctx, cancel := context.WithCancel(ctx)
+	return &bondSession{ctx: ctx, cancel: cancel, joins: make(chan *bondLane), events: make(chan bondEvent, 32), local: local, f: f}
+}
+func newLane(conn net.Conn, h bondHello, m *capacity) *bondLane {
+	rate := h.Mbps
+	if rate <= 0 || rate > 100000 {
+		rate = 4
+	}
+	reserve := 0.
+	if h.Host == h.Stable && h.Host != h.Prefer && h.Reserve > 0 && h.Reserve < 100 {
+		reserve = float64(h.Reserve) / 100
+	}
+	return &bondLane{role: h.Role, reserve: reserve, share: h.Mbps, bulk: h.Bulk, preferred: h.Prefer == h.Host, Conn: conn, host: h.Host, meter: m, out: make(chan chunk, 128), done: make(chan struct{}), flushed: make(chan struct{}), rtt: 300 * time.Millisecond, rate: rate * 125000}
+}
+func (s *bondSession) emit(e bondEvent) {
+	select {
+	case s.events <- e:
+	case <-s.ctx.Done():
+	case <-e.lane.done:
+	}
+}
+func (s *bondSession) readLane(l *bondLane) {
+	defer s.emit(bondEvent{lane: l, failed: true})
+	var hdr [12]byte
+	for {
+		if _, err := io.ReadFull(l, hdr[:]); err != nil {
+			return
+		}
+		e := bondEvent{lane: l}
+		e.seq = binary.BigEndian.Uint64(hdr[:])
+		n := binary.BigEndian.Uint32(hdr[8:])
+		if n == bondAck {
+			e.ack = true
+		} else {
+			if n > bondBlock {
+				return
+			}
+			e.data = make([]byte, n)
+			if _, err := io.ReadFull(l, e.data); err != nil {
+				return
+			}
+		}
+		s.emit(e)
+	}
+}
+func (s *bondSession) writeLane(l *bondLane) {
+	defer s.emit(bondEvent{lane: l, failed: true})
+	defer close(l.flushed)
+	for {
+		select {
+		case <-l.done:
+			return
+		case c, ok := <-l.out:
+			if !ok {
+				return
+			}
+			b := c.packet(nil)
+			if c.data == nil {
+				binary.BigEndian.PutUint32(b[8:], bondAck)
+			}
+			l.SetWriteDeadline(time.Now().Add(6 * time.Second))
+			if _, err := l.Write(b); err != nil {
+				return
+			}
+		}
+	}
+}
+func (s *bondSession) input(out chan<- chunk) {
+	var seq uint64
+	buf := make([]byte, bondBlock)
+	for {
+		n, err := s.local.Read(buf)
+		if n > 0 {
+			select {
+			case out <- chunk{seq, append([]byte(nil), buf[:n]...)}:
+			case <-s.ctx.Done():
+				return
+			}
+			seq++
+		}
+		if err != nil {
+			if err != io.EOF {
+				s.cancel()
+				return
+			}
+			select {
+			case out <- chunk{seq, []byte{}}:
+			case <-s.ctx.Done():
+			}
+			return
+		}
+	}
+}
+
+// Approximate arrival time using the observed ACK delay and queued bytes.
+// Probe new paths and distribute backlog without waiting on the slowest one.
+func bestLane(lanes map[string]*bondLane, n int) *bondLane {
+	if len(lanes) > 1 {
+		for _, l := range lanes {
+			if l.bulk && (n >= 2048 || l.role.tier() != 1) {
+				return bulkLane(lanes, n)
+			}
+		}
+	}
+	var best *bondLane
+	var cost float64
+	for _, l := range lanes {
+		if laneFull(l) {
+			continue
+		}
+		v := l.rtt.Seconds()/2 + float64(l.inFlight+n)/l.rate
+		if l.sent == 0 {
+			v = 0
+		}
+		if best == nil || v < cost {
+			best, cost = l, v
+		}
+	}
+	return best
+}
+func (s *bondSession) run(first *bondLane) {
+	lanes := map[string]*bondLane{}
+	pending := map[uint64]*pendingBlock{}
+	waiting := map[uint64]bondEvent{}
+	var base, next, expected uint64
+	var sentFin, gotFin bool
+	var emptySince time.Time
+	input := make(chan chunk, 2)
+	go s.input(input)
+	// Backend backpressure must never stall ACK processing in the reverse direction.
+	deliver := make(chan bondEvent)
+	completed := make(chan error)
+	go func() {
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case item := <-deliver:
+				var err error
+				if len(item.data) == 0 {
+					if cw, ok := s.local.(interface{ CloseWrite() error }); ok {
+						err = cw.CloseWrite()
+					}
+				} else {
+					_, err = s.local.Write(item.data)
+				}
+				select {
+				case completed <- err:
+				case <-s.ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	writing := false
+	attach := func(l *bondLane) {
+		if lanes[l.host] != nil || len(lanes) >= 8 {
+			close(l.done)
+			l.Close()
+			return
+		}
+		for _, peer := range lanes {
+			peer.finish = 0
+			peer.ackBytes = 0
+			peer.lastAck = time.Time{}
+		}
+		lanes[l.host] = l
+		if s.f != nil {
+			s.f.pathUpdate(l.host, 0, 0, true)
+		}
+		go s.readLane(l)
+		go s.writeLane(l)
+	}
+	drop := func(l *bondLane) {
+		delete(lanes, l.host)
+		close(l.done)
+		go l.Close()
+		if s.f != nil {
+			s.f.pathUpdate(l.host, 0, 0, false)
+		}
+		for _, p := range pending {
+			if p.lane == l {
+				p.lane = nil
+			}
+		}
+		if len(lanes) == 0 {
+			emptySince = time.Now()
+		}
+	}
+	ack := func(l *bondLane, seq uint64) {
+		if lanes[l.host] != l {
+			return
+		}
+		select {
+		case l.out <- chunk{seq: seq}:
+		default:
+			drop(l)
+		}
+	}
+	attach(first)
+	defer func() {
+		s.cancel()
+		for _, l := range lanes {
+			drop(l)
+		}
+	}()
+	stop := context.AfterFunc(s.ctx, func() { s.local.Close() })
+	defer stop()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		for i := base; i < next; i++ {
+			p := pending[i]
+			if p == nil || p.lane != nil {
+				continue
+			}
+			l := bestLane(lanes, len(p.data))
+			if l == nil {
+				break
+			}
+			p.at = time.Now()
+			p.lane = l
+			l.sent++
+			if l.inFlight == 0 {
+				l.progress = p.at
+			}
+			l.inFlight += len(p.data)
+			l.out <- p.chunk
+		}
+		var ready chan bondEvent
+		if _, ok := waiting[expected]; ok && !writing && !gotFin {
+			ready = deliver
+		}
+		var feed <-chan chunk
+		if next-base < bondWindow && !sentFin {
+			feed = input
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case ready <- waiting[expected]:
+			writing = true
+		case err := <-completed:
+			if err != nil {
+				return
+			}
+			writing = false
+			item := waiting[expected]
+			if len(item.data) == 0 {
+				gotFin = true
+			}
+			if s.f != nil {
+				item.lane.meter.add(time.Now().Unix(), len(item.data), false)
+				s.f.pathUpdate(item.lane.host, 0, len(item.data), lanes[item.lane.host] == item.lane)
+			}
+			if !item.early {
+				ack(item.lane, expected)
+			}
+			delete(waiting, expected)
+			expected++
+		case l := <-s.joins:
+			attach(l)
+		case c := <-feed:
+			pending[c.seq] = &pendingBlock{chunk: c}
+			next++
+			sentFin = len(c.data) == 0
+		case now := <-tick.C:
+			if len(lanes) == 0 && now.Sub(emptySince) > 12*time.Second {
+				return
+			}
+			for _, p := range pending {
+				if p.lane != nil && now.Sub(p.at) > min(12*time.Second, max(4*time.Second, 4*p.lane.rtt)) {
+					drop(p.lane)
+				}
+			}
+		case e := <-s.events:
+			l := e.lane
+			if lanes[l.host] != l {
+				continue
+			}
+			if e.failed {
+				drop(l)
+				continue
+			}
+			if e.ack {
+				p := pending[e.seq]
+				if p == nil || p.lane != l {
+					continue
+				}
+				elapsed := max(time.Since(p.at), time.Millisecond)
+				l.rtt = (7*l.rtt + elapsed) / 8
+				if s.f != nil && s.f.route != nil && s.f.route.stats != nil && len(p.data) > 0 && time.Since(l.reported) >= 500*time.Millisecond {
+					l.reported = time.Now()
+					stats := s.f.route.stats
+					stats.Lock()
+					stats.bondQualityLocked(l.host, l.reported.Unix()).observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
+					stats.Unlock()
+				}
+				if len(p.data) > 1024 {
+					l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()
+				}
+				l.progress = time.Now()
+				l.inFlight -= len(p.data)
+				if len(p.data) >= 2048 {
+					l.ackBytes += int64(len(p.data))
+					l.lastAck = time.Now()
+				}
+				if s.f != nil {
+					l.meter.add(time.Now().Unix(), len(p.data), true)
+					s.f.pathUpdate(l.host, len(p.data), 0, true)
+				}
+				delete(pending, e.seq)
+				for base < next && pending[base] == nil {
+					base++
+				}
+			} else {
+				// Release path credit as soon as a block is buffered. Hold one ACK
+				// in each group until delivery so a stalled local writer still
+				// backpressures the sender. The oldest outstanding sequence is at
+				// most seven blocks ahead of expected. FIN always waits for delivery.
+				if e.seq >= expected+bondWindow+bondAckGroup-1 {
+					return
+				}
+				if e.seq >= expected {
+					if e.seq%bondAckGroup != 0 && len(e.data) > 0 {
+						e.early = true
+						ack(l, e.seq)
+					}
+					waiting[e.seq] = e
+				} else {
+					ack(l, e.seq)
+				}
+			}
+		}
+		if sentFin && gotFin && base == next {
+			// Flush final ACK before closing the underlying TLS streams.
+			for _, l := range lanes {
+				close(l.out)
+			}
+			for _, l := range lanes {
+				select {
+				case <-l.flushed:
+				case <-s.ctx.Done():
+					return
+				}
+			}
+			return
+		}
+	}
+}
+
+var exitSessions sync.Map
+var errSessionEnded = errors.New("聚合会话已结束")
+
+func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	var h bondHello
+	if readFrame(conn, &h) != nil || len(h.ID) != 64 || len(h.Host) > 255 || h.Host == "" || targets[h.Route] == "" {
+		return
+	}
+
+	key := struct{ owner, id, route string }{owner, h.ID, h.Route}
+	lane := newLane(conn, h, nil)
+	if h.Join {
+		v, ok := exitSessions.Load(key)
+		if !ok {
+			sendFrame(conn, false)
+			return
+		}
+		s := v.(*bondSession)
+		if sendFrame(conn, true) != nil {
+			return
+		}
+		conn.SetDeadline(time.Time{})
+		select {
+		case s.joins <- lane:
+		case <-s.ctx.Done():
+			return
+		}
+		select {
+		case <-lane.done:
+		case <-s.ctx.Done():
+		}
+		return
+	}
+	backend, err := net.DialTimeout("tcp", targets[h.Route], timeout)
+	if err != nil {
+		return
+	}
+	defer backend.Close()
+	s := newBond(context.Background(), backend, nil)
+	defer s.cancel()
+	if _, loaded := exitSessions.LoadOrStore(key, s); loaded {
+		return
+	}
+	defer exitSessions.Delete(key)
+	if sendFrame(conn, true) != nil {
+		return
+	}
+	conn.SetDeadline(time.Time{})
+	s.run(lane)
+}
+func exitRoots(cert string) (*x509.CertPool, error) {
+	der, err := base64.StdEncoding.DecodeString(cert)
+	if err != nil {
+		return nil, err
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(c)
+	return roots, nil
+}
+
+type pathView struct {
+	Host             string `json:"host"`
+	Active           bool   `json:"active"`
+	Up, Down         int64
+	UpRate, DownRate int64
+	prevUp, prevDown int64
+	at               time.Time
+}
+
+func (f *flow) pathUpdate(host string, up, down int, active bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paths == nil {
+		f.paths = map[string]*pathView{}
+	}
+	v := f.paths[host]
+	if v == nil {
+		v = &pathView{Host: host, at: time.Now()}
+		f.paths[host] = v
+	}
+	v.Active = active
+	v.Up += int64(up)
+	v.Down += int64(down)
+}
+func (f *flow) pathViews(now time.Time) []pathView {
+	var out []pathView
+	for _, v := range f.paths {
+		if dt := now.Sub(v.at).Seconds(); dt >= .45 {
+			v.UpRate = int64(float64(v.Up-v.prevUp) / dt)
+			v.DownRate = int64(float64(v.Down-v.prevDown) / dt)
+			v.prevUp, v.prevDown, v.at = v.Up, v.Down, now
+		}
+		out = append(out, *v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
+}
+
+// A warm connection is authenticated at both hops but has no target socket.
+// Keep at most one per route and relay, only on demand.
+type warmLane struct {
+	transport bondTransport
+	sync.Mutex
+	conn    net.Conn
+	filling chan struct{}
+	started time.Time
+	until   time.Time
+	failed  time.Time
+}
+
+func (p *pool) dialTransport(ctx context.Context, roots *x509.CertPool, cl *client, multiplex bool) (*tls.Conn, error) {
+	outer, err := cl.connect(ctx, int(cl.current.Load()), bondRoute)
+	if err != nil {
+		if l := p.client.lease; l != nil && ctx.Err() == nil {
+			if _, targetFailure := err.(targetError); !targetFailure {
+				l.Lock()
+				if l.selected == cl {
+					l.release()
+				}
+				l.Unlock()
+			}
+		}
+		return nil, err
+	}
+	cfg := cl.cfg.Clone()
+	cfg.RootCAs = roots
+	cfg.NextProtos = nil
+	if multiplex {
+		cfg.NextProtos = []string{bondMuxProtocol}
+	}
+	inner := tls.Client(outer, cfg)
+	if err = inner.HandshakeContext(ctx); err != nil {
+		outer.Close()
+		return nil, err
+	}
+	return inner, nil
+}
+func (w *warmLane) discard(c net.Conn) {
+	w.Lock()
+	defer w.Unlock()
+	if w.conn == c {
+		w.conn = nil
+		go c.Close()
+	}
+}
+func (p *pool) warmBond(roots *x509.CertPool) {
+	w := &p.warm
+	w.Lock()
+	lease := p.client.lease
+	if w.transport.ready() || w.conn != nil || w.filling != nil || lease == nil || lease.ctx.Err() != nil || time.Since(w.started) < 4*time.Second || time.Since(w.failed) < 30*time.Second {
+		w.Unlock()
+		return
+	}
+	w.started = time.Now()
+	ready := make(chan struct{})
+	w.filling = ready
+	w.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(lease.ctx, 8*time.Second)
+		defer cancel()
+		c, err := p.openBond(ctx, roots)
+		w.Lock()
+		defer w.Unlock()
+		w.filling = nil
+		defer close(ready)
+		if err != nil {
+			return
+		}
+		if lease.ctx.Err() != nil {
+			go c.Close()
+			return
+		}
+		w.conn = c
+		w.until = time.Now().Add(10 * time.Second)
+		go func() {
+			timer := time.NewTimer(10 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-lease.ctx.Done():
+			}
+			w.discard(c)
+		}()
+	}()
+}
+
+// Transfer a prepared connection exactly once. If a handshake is already in
+// flight, wait for its result instead of opening a competing connection.
+func (w *warmLane) take(ctx context.Context) (net.Conn, error) {
+	w.Lock()
+	if ready := w.filling; ready != nil {
+		w.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ready:
+		}
+		w.Lock()
+	}
+	defer w.Unlock()
+	c := w.conn
+	w.conn = nil
+	if c != nil && time.Now().After(w.until) {
+		go c.Close()
+		c = nil
+	}
+	return c, nil
+}
+func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) (*bondLane, error) {
+	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	c, err := p.warm.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		c, err = p.openBond(ctx, roots)
+		if err != nil {
+			return nil, err
+		}
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	h.Role = p.BulkRole
+	h.Host = p.Host
+	h.Mbps = p.usage(time.Now().Unix()).available()
+	if h.weight > 0 {
+		h.Mbps *= h.weight
+	}
+	if h.Role.tier() != 1 {
+		h.Bulk = true
+	}
+	deadline, _ := ctx.Deadline()
+	c.SetDeadline(deadline)
+	var ok bool
+	if err = sendFrame(c, h); err == nil {
+		err = readFrame(c, &ok)
+	}
+	if h.Join && err == nil && !ok {
+		c.Close()
+		return nil, errSessionEnded
+	}
+	if err != nil || !ok || !stop() {
+		c.Close()
+		return nil, fmt.Errorf("聚合出口握手失败: %v", err)
+	}
+	c.SetDeadline(time.Time{})
+	return newLane(c, h, p.meter), nil
+}
+func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, large bool) bool {
+	f := currentFlow(ctx)
+	if f == nil {
+		return false
+	}
+	roots, err := exitRoots(r.Policy.ExitCert)
+	if err != nil {
+		return false
+	}
+	var id [32]byte
+	if _, err = rand.Read(id[:]); err != nil {
+		return false
+	}
+	h := bondHello{Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
+	if h.Route == "" {
+		h.Route = r.Name
+	}
+	var peers []*pool
+	for _, p := range ordered {
+		if p.Type == "tcp" || p.client.lease == nil {
+			continue
+		}
+		p.warm.Lock()
+		recent := time.Since(p.warm.failed) < 30*time.Second
+		p.warm.Unlock()
+		if !recent {
+			peers = append(peers, p)
+		}
+	}
+	if len(peers) == 0 {
+		return false
+	}
+	primary := peers[0]
+	n := r.Policy.Paths
+	if n == 0 {
+		n = 3
+	}
+	// Prepare only the selected candidates, concurrently with the primary.
+	// The exit does not open the destination until it receives a session ID.
+	candidates := r.bondCandidates(primary, peers, n)
+	if r.Policy.Small == "stable" || r.Policy.SmallNode != "" && r.Policy.SmallNode != "auto" {
+		stable := r.stablePeer(candidates)
+		h.Stable = stable.Host
+		h.Reserve = defaults.overlay(stable.tuning).Reserve
+	}
+	if r.Policy.Mode != "off" && r.Policy.Traffic != "small" {
+		for _, p := range candidates[1:] {
+			if p.BulkRole != roleBackup {
+				p.warmBond(roots)
+			}
+		}
+	}
+	start := time.Now()
+	first, err := r.openMeasuredLane(ctx, primary, roots, h)
+	trace(ctx, primary.Host+" 聚合出口"+muxNote(first), start, err)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true
+		}
+		primary.warm.Lock()
+		primary.warm.failed = time.Now()
+		primary.warm.Unlock()
+		return false
+	}
+	label := "聚合 " + first.host
+	finish := r.stats.begin(label)
+	defer finish()
+	f.mu.Lock()
+	boost := make(chan struct{}, 1)
+	if r.Policy.Traffic != "small" {
+		f.boost = boost
+	}
+	f.node = primary
+	f.class.last = time.Now()
+	f.connected = time.Now().UnixMilli()
+	f.label.Store(label)
+	f.peer = first.RemoteAddr().String()
+	f.mu.Unlock()
+	s := newBond(ctx, counted{true, nil, f, local, r.stats}, f)
+	h.Join = true
+	go s.managePaths(ctx, roots, h, first, candidates, boost, large)
+	s.run(first)
+	if r.Policy.Traffic != "small" && r.Policy.Mode != "off" && f.download.Load() >= 256<<10 && ctx.Err() == nil {
+		for _, p := range candidates {
+			if p.BulkRole != roleBackup {
+				p.warmBond(roots)
+			}
+		}
+	}
+	return true
+}
+
+func muxNote(l *bondLane) string {
+	if l != nil {
+		if c, ok := l.Conn.(*pooledStream); ok {
+			if c.reused {
+				return " · 复用"
+			}
+			return " · 新通道"
+		}
+	}
+	return ""
+}

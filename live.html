@@ -1,0 +1,40 @@
+<div class="panel" id="flows" hidden>
+ <div class="row" id="flowOptions" hidden><div id="flowTabs" class="tools"></div><div class="tools"><button class="small" id="pause">暂停刷新</button><button class="small" id="closeAll">断开全部</button><button class="small" id="clearHistory">清空历史</button></div></div>
+ <div class="row" id="flowSearch" hidden><input id="filter" type="search" placeholder="搜索目标、出口、映射或 IP"><small id="flowHint">支持 host:、ip:、exit:、name:、net:、rule:</small></div>
+ <div class="feed"><div id="flowRows"></div><aside id="flowDetail" hidden></aside></div>
+</div>
+<div id="utilities" hidden>
+ <section id="runtimePrefs" hidden>
+  <h2>本机启动设置</h2>
+  <div class="runPref"><div><b>端口转发</b><p>关闭会断开当前连接并释放监听端口。重启后记住本机状态。</p></div><button id="toolPower" class="runSwitch" role="switch" aria-label="端口转发" aria-checked="false"></button></div>
+  <div id="loginRow" class="runPref"><div><b id="loginLabel">开机自启</b><p>仅对本机生效，不改变转发开关。</p></div><button id="loginSwitch" class="runSwitch" role="switch" aria-labelledby="loginLabel" aria-checked="false"></button></div>
+ </section>
+ <section><h2>网络诊断</h2><button id="toolProbe">检测节点</button><button id="toolSpeed">测试下载带宽</button><p>延迟检查验证 TLS 控制和数据端口。测速逐台下载测试数据，每台最多 8 MiB，结果有效期 24 小时。</p><div id="toolRates"></div><p id="helper" style="overflow-wrap:anywhere"></p></section>
+ <section><h2>配置与备份</h2><button data-edit="global">全局策略</button><button data-edit="nodes">管理节点</button><button id="export">导出配置</button><button id="import">导入配置</button><input id="file" type="file" accept=".json" hidden><p>仅导出客户端 JSON，不包含证书、私钥或连接记录。</p></section>
+ <section><h2>核心管理</h2><button id="toolRestart">重启核心</button><button id="toolDisconnect">断开全部</button><p id="toolInfo"></p></section>
+</div>
+<div id="topology" hidden>
+ <div class="row meshControls"><select id="meshRoute" aria-label="映射"></select><select id="meshSort" aria-label="路径排序"><option value="host">按入口分组</option><option value="delay">耗时从低到高</option><option value="speed">带宽从高到低</option></select><button id="meshTest" class="primary">检测路径</button></div>
+ <p id="meshNotice" role="status"></p><div id="meshPaths"></div>
+ <p>路径检测仅连接已配置目标。每条节点间链路最多下载 512 KiB 测试数据。耗时包含建连，节点间带宽不代表目标端的可用带宽。外部 TCP 不参加互联。</p>
+</div>
+<div id="devices" hidden>
+ <dialog id="deviceEditor" aria-labelledby="deviceEditorTitle">
+  <form id="deviceForm">
+   <h3 id="deviceEditorTitle"></h3>
+   <label><span id="deviceHint"></span><input id="deviceInput" autocomplete="off" maxlength="40"></label>
+   <p id="deviceError" role="alert"></p>
+   <div class="tools"><button id="defaultName" type="button">使用系统名称</button><button type="button" id="cancelName">取消</button><button id="saveName" class="primary">保存</button></div>
+  </form>
+ </dialog>
+ <section><div id="syncHead"></div><div id="syncOps" class="tools"></div><p id="syncFeedback" role="status"></p>
+ <div id="inviteBox" hidden><img id="inviteQR" alt="一次性配对码"><div><h3>在新设备上扫描</h3><p>5 分钟内有效，仅限一次。请在两台设备上核对指纹后再批准。</p><details><summary>查看文本配对码</summary><textarea readonly id="inviteText"></textarea></details><button id="hideInvite">收起</button></div></div></section>
+ <section id="joinBox" hidden><h3>加入已有设备组</h3>
+ <div class="grid"><label>本机名称<input id="deviceName" maxlength="40"></label><label>首次同步方向<select id="pairDirection"><option value="download">共享配置 → 本机</option><option value="upload">本机配置 → 提交给管理设备</option></select></label></div>
+ <textarea id="pairToken" placeholder="粘贴管理设备生成的 PR1 配对码"></textarea>
+ <p>上传会在管理设备批准后发布到整个设备组。下载会替换本机共享设置，保留网卡、管理地址和本机端口覆盖。首次同步前会保存本机备份。</p>
+ <div class="tools"><button id="scanPair" hidden>扫描二维码</button><button class="primary" data-sync="join">申请配对</button></div>
+ <details id="newCenter"><summary>用现有管理身份初始化配置中心</summary><select id="syncHost"></select><button data-sync="setup">初始化并发布</button></details></section>
+ <section id="updates" hidden><div class="row"><h3 id="webVersionHeading">页面热更新</h3><div class="tools"><button id="checkWeb">检查并刷新页面</button><button id="resetWeb">恢复内置页面</button></div></div><p id="webStatus" role="status">打开时自动检查，页面更新无需安装应用</p><div class="row"><h3>程序更新</h3><button id="checkRelease">检查更新</button></div><p id="releaseStatus" role="status" style="white-space:pre-line"></p><div class="tools"><button id="upgradeCore" hidden>切换核心</button><button id="rollbackCore" hidden>切回上一核心</button><button id="rollbackRules" hidden>切回上一策略</button><button id="getRelease" hidden>下载并校验</button><a id="openRelease" hidden>打开安装包</a></div></section>
+ <div id="syncRecords"></div>
+</div>

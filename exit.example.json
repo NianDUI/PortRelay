@@ -1,0 +1,10 @@
+{
+  "mode": "server",
+  "bondExit": true,
+  "host": "0.0.0.0",
+  "ports": [32000,32000],
+  "routes": [
+    {"name":"xray","target":"127.0.0.1:63821"},
+    {"name":"vmess","target":"127.0.0.1:51836"}
+  ]
+}
