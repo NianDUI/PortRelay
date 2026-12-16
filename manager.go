@@ -397,7 +397,7 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/speed" {
-			m.speedTest(w, r.URL.Query().Get("host"))
+			m.speedTest(w, r.URL.Query().Get("host"), r.URL.Query().Get("mode"))
 			return
 		}
 		if r.URL.Path == "/api/clear" {

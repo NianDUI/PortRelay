@@ -259,13 +259,13 @@ function dashboard(s){
  '<details data-addr="'+esc(r.listen)+'" '+(opened.has(r.listen)?'open':'')+'><summary>连接记录与生效策略 · '+esc(reason)+'</summary><p>'+esc('阈值 '+t.policy.thresholdMiB+' MiB · 直连超时 '+(r.directTimeout||cfg.directTimeout)+' · 重试 '+(r.retryAfter||cfg.retryAfter)+' · 上传 '+size(t.upload)+' · 下载 '+size(t.download))+'</p>'+details+'</details></div>'
  }).join(''))
  patchHTML($('nodeRows'),nodes.map((n,i)=>{
- const ep=s.endpoints[n.host],check=s.checks[n.host],error=s.speedError[n.host]||s.nodeErrors[n.host]||check?.error
+ const ep=s.endpoints[n.host],check=s.checks[n.host],error=s.nodeErrors[n.host]||check?.error,speedErr=s.speedError[n.host]
  const used=s.bandwidth[n.host]?.down>0||rows.some(r=>Object.keys(r.active).some(k=>k.startsWith('中转 '+n.host+':')||k.startsWith('中转 ['+n.host+']:')))
  const status=n.disabled?chip('已停用'):s.warning&&n.type!=='tcp'?chip('缺少证书','bad'):used?chip('传输中','good'):error?chip('检测异常','bad'):ep&&n.control?chip(ep==='分配中'?ep:'已分配','blue'):!check?chip('未检测'):!check.at?chip('检测中'):chip('可用 · 空闲','good')
  const kind=n.type==='tcp'?'外部 TCP · '+esc(n.route):n.control?'控制 '+esc(n.control):'静态'
  const port=ep?.includes(':')?ep.split(':').pop():'—'
  const range=n.ports[0]===n.ports[1]?n.ports[0]:n.ports.join(' – ')
- return '<tr><td><div class="nodeIdentity">'+nodeSwitch(n)+'<div>'+esc(n.host)+'<small>#'+(i+1)+' · '+(n.disabled?'已停用 · ':esc(s.interfaces[n.host]||'自动')+' · ')+kind+(n.bulkRole?' · 大流量'+esc(bulkRoles[n.bulkRole]):'')+'</small></div></div></td><td>'+range+'<small>当前 '+esc(port)+' · 共 '+(n.ports[1]-n.ports[0]+1)+' 个</small></td><td>'+bandwidth(n,s)+nodeTrend(n)+'</td><td>'+(n.disabled?'':status+speedButton(n,s)+results(n,s))+'</td></tr>'+(error?'<tr><td colspan="4" class="details">'+esc(error)+'</td></tr>':'')
+ return '<tr><td><div class="nodeIdentity">'+nodeSwitch(n)+'<div>'+esc(n.host)+'<small>#'+(i+1)+' · '+(n.disabled?'已停用 · ':esc(s.interfaces[n.host]||'自动')+' · ')+kind+(n.bulkRole?' · 大流量'+esc(bulkRoles[n.bulkRole]):'')+'</small></div></div></td><td>'+range+'<small>当前 '+esc(port)+' · 共 '+(n.ports[1]-n.ports[0]+1)+' 个</small></td><td>'+bandwidth(n,s)+nodeTrend(n)+'</td><td>'+(n.disabled?'':status+speedButton(n,s)+results(n,s))+'</td></tr>'+[error,speedErr&&'测速失败 · '+speedErr].filter(Boolean).map(msg=>'<tr><td colspan="4" class="details">'+esc(msg)+'</td></tr>').join('')
  }).join('')||'<tr><td colspan="4">暂无中转节点</td></tr>')
 
 }

@@ -207,10 +207,12 @@ function bandwidth(n,s){
 function results(n,s){
  if(n.disabled)return ''
  const check=s.checks[n.host],x=s.bandwidth[n.host]||{}
- const rate=x.mbps?mb(x.mbps):n.mbps?mb(n.mbps)+' 配置':'未测速'
+ const tcp=n.type==='tcp',failed=!!s.speedError?.[n.host],expired=x.at&&Date.now()/1000-x.at>=86400
+ const method=x.method==='https'?'原生 HTTPS':x.method==='vless'?'VLESS 下载':'下载测速'
+ const rate=x.mbps&&!expired?(failed?'上次 ':'')+mb(x.mbps):n.mbps?mb(n.mbps)+' 配置':tcp&&x.peak?'观测 '+mb(x.peak):expired?'测速已过期':'未测速'
  const label=check?.at?check.at+' · '+(check.error?'失败':check.ms+' ms'):'未检测'
- const detail=[x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?'测速 '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'首字节 '+x.firstMS+' ms':'',x.at&&Date.now()/1000-x.at>=86400?'测速结果已过期':''].filter(Boolean)
- return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc(label)+' · <strong>'+esc(rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
+ const detail=[tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',expired?'测速结果已过期':''].filter(Boolean)
+ return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc((tcp?'TCP ':'')+label)+' · <strong>'+esc(rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
 }
 function speedButton(n,s){
  return '<button class="small" data-speed="'+esc(n.host)+'" '+(n.disabled||Object.keys(s.testing).length?'disabled':'')+'>'+(s.testing[n.host]?'测速中…':'测速')+'</button>'
@@ -218,9 +220,11 @@ function speedButton(n,s){
 async function measure(host){
  if(!state||busy)return
  const node=state.config.relays?.find(n=>n.host===host)
- const tip=node?.type==='tcp'?'临时启动 mihomo，读取本机 FlClash 中与节点匹配的 VLESS 配置，通过 PortRelay 访问 Cloudflare 下载 256 KiB 测试数据。':'逐台测量 PortRelay 下载速度，每台最多 8 MiB。'
+ const mode=state.externalModes?.[host]
+ if(mode==='invalid'){alert('请检查本机 speed-helper.json 文件格式');return}
+ const tip=node?.type==='tcp'?mode==='https'?'通过该节点的固定端口向本机配置的 HTTPS 服务请求 256 KiB 数据，验证服务证书。':'临时启动 mihomo，读取本机 FlClash 中与节点匹配的 VLESS 配置，通过 PortRelay 访问 Cloudflare 下载 256 KiB 测试数据。':'逐台测量 PortRelay 下载速度，每台最多 8 MiB。'
  if(!confirm(tip+' 继续吗？'))return
- try{await command('/api/speed?host='+encodeURIComponent(host));await refresh()}
+ try{await command('/api/speed?host='+encodeURIComponent(host)+'&mode='+encodeURIComponent(mode||''));await refresh()}
  catch(e){$('toast').textContent=e.message;setTimeout(()=>$('toast').textContent='',4000)}
 }
 document.addEventListener('click',e=>{
@@ -264,7 +268,7 @@ function updateTools(s){
  const nodes=s.config.relays||[]
  patchHTML($('toolRates'),nodes.map(n=>'<div '+(n.disabled?'data-inactive ':'')+'class="row rateRow"><div class="nodeName">'+esc(n.host)+'<p>'+esc(s.interfaces[n.host]||'未启用')+'</p></div>'+bandwidth(n,s)+results(n,s)+speedButton(n,s)+'</div>'+(s.speedError[n.host]?'<p class="error">'+esc(s.speedError[n.host])+'</p>':'')).join(''))
  $('toolInfo').textContent='PID '+s.pid+' · '+s.config.web+' · '+s.certificate
- $('helper').textContent='外部 VLESS 测速（可选） · '+s.helper.executable+' · '+s.helper.config+' 。仅手动测速期间启动。路径可在配置目录的 speed-helper.json 修改。'
+ $('helper').textContent='外部 TCP 检测仅测握手。业务峰值取近 6 小时内最高的连续 5 秒平均速率。手动测速可在本机 speed-helper.json 指定 HTTPS 下载地址，仅适用于转发到该 HTTPS 服务的端口。VLESS 测速临时使用 mihomo。'
 }
 $('toolProbe').onclick=()=>$('probe').click()
 $('toolSpeed').onclick=()=>measure('')

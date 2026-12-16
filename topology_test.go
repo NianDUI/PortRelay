@@ -52,7 +52,7 @@ func TestTopologySchedulingAndCancellation(t *testing.T) {
 	}
 	defer conn.Close()
 	w := httptest.NewRecorder()
-	m.speedTest(w, "")
+	m.speedTest(w, "", "")
 	if w.Code != 409 {
 		t.Fatal("speed test overlap")
 	}

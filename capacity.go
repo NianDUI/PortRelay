@@ -14,13 +14,13 @@ import (
 )
 
 type measurement struct {
+	Method   string  `json:"method,omitempty"`
 	Estimate float64 `json:"estimate,omitempty"`
 	FirstMS  int64   `json:"firstMS,omitempty"`
 	Mbps     float64 `json:"mbps"`
 	At       int64   `json:"at"`
 }
 type capacity struct {
-	firstMS int64
 	sync.Mutex
 	totalUp, totalDown         int64
 	window                     [6]bucket
@@ -31,6 +31,8 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
+	Peak      float64 `json:"peak,omitempty"`
+	PeakAt    int64   `json:"peakAt,omitempty"`
 	latencyMS float64
 	measurement
 	TotalUp   int64   `json:"totalUp"`
@@ -73,6 +75,9 @@ func (p *pool) usage(now int64) utilization {
 	b.Lock()
 	defer b.Unlock()
 	u.measurement = b.sample
+	if b.peakAt > 0 && now-b.peakAt < 21600 {
+		u.Peak, u.PeakAt = b.peak, b.peakAt
+	}
 	if b.latencyValid && now-b.qualityAt < 600 {
 		u.latencyMS = b.latency
 	}
@@ -178,7 +183,7 @@ func (m *manager) saveMeters() {
 		m.speedError["cache"] = err.Error()
 	}
 }
-func (m *manager) speedTest(w http.ResponseWriter, host string) {
+func (m *manager) speedTest(w http.ResponseWriter, host, mode string) {
 	m.Lock()
 	defer m.Unlock()
 	if m.probing || len(m.testing) > 0 {
@@ -195,10 +200,10 @@ func (m *manager) speedTest(w http.ResponseWriter, host string) {
 		http.Error(w, "没有已启用且证书就绪的节点", 400)
 		return
 	}
-	m.startMeasurements(nodes)
+	m.startMeasurements(nodes, mode)
 	w.WriteHeader(http.StatusAccepted)
 }
-func (m *manager) startMeasurements(nodes []*pool) {
+func (m *manager) startMeasurements(nodes []*pool, mode string) {
 	ctx := m.checkContext
 	for _, p := range nodes {
 		p.meter.Lock()
@@ -212,12 +217,12 @@ func (m *manager) startMeasurements(nodes []*pool) {
 			if ctx.Err() != nil {
 				return
 			}
-			var rate float64
+			var sample measurement
 			var err error
 			if p.Type == "tcp" {
-				rate, err = m.measureExternal(ctx, p)
+				sample, err = m.measureExternal(ctx, p, mode)
 			} else {
-				rate, err = p.measure(ctx)
+				sample.Mbps, err = p.measure(ctx)
 			}
 			m.Lock()
 			if ctx.Err() != nil {
@@ -229,7 +234,8 @@ func (m *manager) startMeasurements(nodes []*pool) {
 				m.speedError[p.Host] = err.Error()
 			} else {
 				p.meter.Lock()
-				p.meter.updateMeasurement(rate, time.Now().Unix())
+				p.meter.updateMeasurement(sample.Mbps, time.Now().Unix())
+				p.meter.sample.Method, p.meter.sample.FirstMS = sample.Method, sample.FirstMS
 				p.meter.Unlock()
 				m.saveMeters()
 			}
@@ -246,5 +252,5 @@ func (b *capacity) updateMeasurement(rate float64, now int64) {
 		}
 		estimate = 0.6*previous + 0.4*rate
 	}
-	b.sample = measurement{Mbps: rate, Estimate: estimate, At: now, FirstMS: b.firstMS}
+	b.sample = measurement{Mbps: rate, Estimate: estimate, At: now}
 }

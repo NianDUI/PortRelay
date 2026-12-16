@@ -12,9 +12,9 @@ import (
 var availableInterfaces func() []string
 
 type metadataCache struct {
-	ctx                context.Context
-	updated            time.Time
-	interfaces, helper map[string]string
+	ctx                       context.Context
+	updated                   time.Time
+	interfaces, externalModes map[string]string
 }
 
 func (m *manager) snapshot(cache *metadataCache) map[string]any {
@@ -71,9 +71,9 @@ func (m *manager) snapshot(cache *metadataCache) map[string]any {
 			}
 		}
 		cache.interfaces = interfaces
-		cache.helper = m.helperInfo()
+		cache.externalModes = m.externalModes()
 	}
-	body := map[string]any{"forwarding": !m.paused, "autoStart": m.autoStart, "startLabel": m.login.label, "versionTag": configDigest(m.cfg), "interfaces": cache.interfaces, "helper": cache.helper, "bandwidth": loads, "testing": tests, "speedError": errs, "checks": checks, "pid": os.Getpid(), "config": m.cfg, "warning": m.warning, "rows": rows, "nodeErrors": nodeErrors, "endpoints": endpoints, "certificate": m.cert, "uptime": int(time.Since(m.started).Seconds())}
+	body := map[string]any{"forwarding": !m.paused, "autoStart": m.autoStart, "startLabel": m.login.label, "versionTag": configDigest(m.cfg), "interfaces": cache.interfaces, "externalModes": cache.externalModes, "helper": map[string]string{"config": "本机配置", "executable": "本机程序"}, "bandwidth": loads, "testing": tests, "speedError": errs, "checks": checks, "pid": os.Getpid(), "config": m.cfg, "warning": m.warning, "rows": rows, "nodeErrors": nodeErrors, "endpoints": endpoints, "certificate": m.cert, "uptime": int(time.Since(m.started).Seconds())}
 
 	if availableInterfaces != nil {
 		body["interfaceOptions"] = availableInterfaces()

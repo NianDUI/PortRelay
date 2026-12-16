@@ -330,7 +330,7 @@ func (m *manager) autoMeasure(now int64) {
 		due := now-b.sample.At >= int64(m.cfg.SpeedHours)*3600 && now-b.lastTry >= 1800
 		b.Unlock()
 		if due {
-			m.startMeasurements([]*pool{p})
+			m.startMeasurements([]*pool{p}, "")
 			return
 		}
 	}
