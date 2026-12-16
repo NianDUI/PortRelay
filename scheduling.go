@@ -318,7 +318,7 @@ func (u utilization) available() float64 {
 }
 
 func (m *manager) autoMeasure(now int64) {
-	if len(m.testing) > 0 || m.cfg.SpeedHours <= 0 || len(m.flows) > 0 {
+	if m.probing || len(m.testing) > 0 || m.cfg.SpeedHours <= 0 || len(m.flows) > 0 {
 		return
 	}
 	for _, p := range m.pools {

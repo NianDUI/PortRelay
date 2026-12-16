@@ -304,6 +304,9 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 	if err != nil {
 		v.Failure += 0.25
 		v.Error = err.Error()
+		if via == "" {
+			v.Error = "目标 TCP 建连失败: " + v.Error
+		}
 	} else {
 		v.Success = now
 		ms := elapsed.Seconds() * 1000
@@ -554,11 +557,11 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 	cfg := c.cfg.Clone()
 	cfg.NextProtos = []string{meshALPN}
 	var reply meshReply
-	conn, err := (&tls.Dialer{Config: cfg, NetDialer: &c.dialer}).DialContext(ctx, "tcp", c.endpoints[index])
+	conn, err := c.dialControl(ctx, c.endpoints[index], cfg, c.dialer.Timeout)
 	if err != nil {
 		return nil, reply, err
 	}
-	if conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != meshALPN {
+	if conn.ConnectionState().NegotiatedProtocol != meshALPN {
 		conn.Close()
 		if q.Probe || strings.HasPrefix(q.Route, downloadPrefix) {
 			return nil, reply, fmt.Errorf("节点未启用网状转发")
@@ -571,7 +574,7 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 		conn.Close()
 		return nil, reply, fmt.Errorf("网状转发需要 Ed25519 客户端身份")
 	}
-	entry := conn.(*tls.Conn).ConnectionState().PeerCertificates[0].Raw
+	entry := conn.ConnectionState().PeerCertificates[0].Raw
 	if len(q.entryPin) > 0 && !bytes.Equal(entry, q.entryPin) {
 		conn.Close()
 		return nil, reply, fmt.Errorf("入口证书不匹配")

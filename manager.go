@@ -262,7 +262,7 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 			fresh[r.Listen] = l
 		}
 		stats := &metrics{}
-		if old.state != nil && old.state.Name == r.Name && old.state.Direct == r.Direct && old.state.Alternate == r.Alternate {
+		if old.state != nil && old.state.Name == r.Name && old.state.ServerRoute == r.ServerRoute && old.state.Direct == r.Direct && old.state.Alternate == r.Alternate {
 			stats = old.state.stats
 		}
 		next[r.Listen] = mapping{l, &routeState{route: r, stats: stats, pools: eligible, penalty: penalty}}

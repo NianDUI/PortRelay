@@ -11,7 +11,9 @@ if [[ ! -f $w/zxing.jar ]];then curl -fsSL https://repo.maven.apache.org/maven2/
 echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $w/zxing.jar"|shasum -a 256 -c -
 GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" -o "$w/lib/arm64-v8a/libportrelay.so" .
 "$tools/aapt2" compile --dir android/res -o "$w/resources.zip"
-"$tools/aapt2" link -o "$w/app.zip" -I "$jar" --manifest android/AndroidManifest.xml -A android/assets --java "$w/generated" "$w/resources.zip"
+mkdir -p "$w/assets"
+cp android/assets/client.json LICENSE "$w/assets/"
+"$tools/aapt2" link -o "$w/app.zip" -I "$jar" --manifest android/AndroidManifest.xml -A "$w/assets" --java "$w/generated" "$w/resources.zip"
 javac -source 8 -target 8 -encoding UTF-8 -cp "$jar:$w/zxing.jar" -d "$w/classes" android/src/local/portrelay/*.java "$w/generated/local/portrelay/R.java"
 "$tools/d8" --min-api 26 --lib "$jar" --output "$w" "$w"/classes/local/portrelay/*.class "$w/zxing.jar"
 (cd "$w" && zip -q app.zip classes.dex lib/arm64-v8a/libportrelay.so)

@@ -138,16 +138,9 @@ func (l *lease) acquireFor(c *client, ctx context.Context, probePort bool) (*cli
 	if limit <= 0 {
 		limit = timeout
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	raw, err := c.dialer.DialContext(dialCtx, "tcp", net.JoinHostPort(l.node.Host, strconv.Itoa(l.node.Control)))
+	conn, err := c.dialControl(ctx, net.JoinHostPort(l.node.Host, strconv.Itoa(l.node.Control)), cfg, limit)
 	if err != nil {
-		return nil, fmt.Errorf("控制端口 TCP 建连失败: %w", err)
-	}
-	conn := tls.Client(raw, cfg)
-	if err = conn.HandshakeContext(dialCtx); err != nil {
-		raw.Close()
-		return nil, fmt.Errorf("控制通道 TLS 握手失败: %w", err)
+		return nil, err
 	}
 	if conn.ConnectionState().NegotiatedProtocol == controlALPN {
 		c.capability.Store(1)
@@ -257,4 +250,22 @@ func (l *lease) bondClient(ctx context.Context, c *client) (*client, error) {
 		l.lastError = err.Error()
 	}
 	return next, err
+}
+
+func (c *client) dialControl(ctx context.Context, addr string, cfg *tls.Config, limit time.Duration) (*tls.Conn, error) {
+	if limit <= 0 {
+		limit = timeout
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	raw, err := c.dialer.DialContext(dialCtx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("控制端口 TCP 建连失败: %w", err)
+	}
+	conn := tls.Client(raw, cfg)
+	if err = conn.HandshakeContext(dialCtx); err != nil {
+		raw.Close()
+		return nil, fmt.Errorf("控制通道 TLS 握手失败: %w", err)
+	}
+	return conn, nil
 }

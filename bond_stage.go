@@ -30,6 +30,9 @@ func bulkLane(lanes map[string]*bondLane, n int) *bondLane {
 		if l.rtt > time.Second {
 			w /= min(4, l.rtt.Seconds())
 		}
+		if l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
+			w *= .65
+		}
 		if l.preferred {
 			w *= 3
 		}

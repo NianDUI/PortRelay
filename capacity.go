@@ -178,8 +178,8 @@ func (m *manager) saveMeters() {
 func (m *manager) speedTest(w http.ResponseWriter, host string) {
 	m.Lock()
 	defer m.Unlock()
-	if len(m.testing) > 0 {
-		http.Error(w, "正在测速，请稍后再试", 409)
+	if m.probing || len(m.testing) > 0 {
+		http.Error(w, "正在测速或检测路径，请稍后再试", 409)
 		return
 	}
 	var nodes []*pool

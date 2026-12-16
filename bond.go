@@ -38,6 +38,7 @@ type bondHello struct {
 }
 type bondLane struct {
 	reported time.Time
+	timing   bondQuality
 	role     bulkRole
 	progress time.Time
 	reserve  float64
@@ -368,12 +369,15 @@ func (s *bondSession) run(first *bondLane) {
 				}
 				elapsed := max(time.Since(p.at), time.Millisecond)
 				l.rtt = (7*l.rtt + elapsed) / 8
-				if s.f != nil && s.f.route != nil && s.f.route.stats != nil && len(p.data) > 0 && time.Since(l.reported) >= 500*time.Millisecond {
+				if len(p.data) > 0 && time.Since(l.reported) >= 500*time.Millisecond {
 					l.reported = time.Now()
-					stats := s.f.route.stats
-					stats.Lock()
-					stats.bondQualityLocked(l.host, l.reported.Unix()).observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
-					stats.Unlock()
+					l.timing.observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
+					if s.f != nil && s.f.route != nil && s.f.route.stats != nil {
+						stats := s.f.route.stats
+						stats.Lock()
+						stats.bondQualityLocked(l.host, l.reported.Unix()).observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
+						stats.Unlock()
+					}
 				}
 				if len(p.data) > 1024 {
 					l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()

@@ -10,7 +10,7 @@ swift mac/Icon.swift "$work/PortRelay.iconset" "$app/Resources"
 iconutil -c icns "$work/PortRelay.iconset" -o "$app/Resources/PortRelay.icns"
 go build -o portrelay-mac .
 cp android/assets/client.json "$app/Resources/starter.json"
-cp portrelay-mac "$app/Resources/"
+cp portrelay-mac LICENSE "$app/Resources/"
 swiftc -O mac/main.swift mac/AppView.swift -o "$app/MacOS/PortRelay"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -19,8 +19,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>PortRelay</string>
 <key>CFBundleName</key><string>PortRelay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.1.11</string>
-<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>1.1.12</string>
+<key>CFBundleVersion</key><string>17</string>
 <key>CFBundleIconFile</key><string>PortRelay.icns</string>
 <key>LSUIElement</key><true/>
 </dict></plist>

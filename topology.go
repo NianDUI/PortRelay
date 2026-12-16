@@ -121,6 +121,13 @@ func (m *manager) runTopology(parent context.Context, route *routeState, auto bo
 					reply.Paths[j].Source = source
 				}
 				route.stats.remember(p.Host, reply.Paths)
+				// Only the entry handshake is proven here. Never use a whole mesh scan
+				// as a latency sample or attribute a target failure to the entry.
+				if len(reply.Paths) > 0 && p.meter != nil {
+					p.meter.Lock()
+					p.meter.failRate *= .75
+					p.meter.Unlock()
+				}
 			}
 			rows[i].meshReply = reply
 			stats := route.stats
@@ -146,9 +153,9 @@ func (m *manager) topology(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请选择已启用网状中转的映射", 400)
 		return
 	}
-	if m.probing {
+	if m.probing || len(m.testing) > 0 {
 		m.Unlock()
-		http.Error(w, "正在检测路径，请稍后再试", 409)
+		http.Error(w, "正在测速或检测路径，请稍后再试", 409)
 		return
 	}
 	m.probing = true

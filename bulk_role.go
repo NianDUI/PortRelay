@@ -32,10 +32,10 @@ func (r bulkRole) tier() int {
 // A busy main path gets time to drain its TCP window before a lower tier
 // takes over. Idle lanes and lanes making progress are always usable.
 func (l *bondLane) tier(now time.Time) int {
-	if l.preferred {
-		return 0
-	}
 	t := l.role.tier()
+	if l.preferred {
+		t = 0
+	}
 	if l.inFlight > 0 && !l.progress.IsZero() && now.Sub(l.progress) > max(time.Second, min(2500*time.Millisecond, 2*l.rtt)) {
 		return 4
 	}
