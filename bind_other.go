@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package main
 
@@ -8,7 +8,7 @@ import (
 )
 
 func bindInterface(d *net.Dialer, name string) error {
-	return fmt.Errorf("指定 interface 目前仅支持 macOS，请移除 interface 配置")
+	return fmt.Errorf("指定 interface 目前仅支持 macOS 和 Windows，请移除 interface 配置")
 }
 
 func configureDialer(d *net.Dialer, name string) error {

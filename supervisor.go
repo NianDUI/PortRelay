@@ -170,6 +170,10 @@ func (p *process) wait(event string) error {
 func supervise(path string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	return superviseContext(ctx, path, nil)
+}
+
+func superviseContext(ctx context.Context, path string, ready chan<- struct{}) error {
 	updates := coreSignals()
 	dir := coreDir(path)
 	file := filepath.Join(dir, "current.json")
@@ -233,6 +237,9 @@ func supervise(path string) error {
 		}
 	}
 	report()
+	if ready != nil {
+		close(ready)
+	}
 	for {
 		var action string
 		select {

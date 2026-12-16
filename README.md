@@ -107,7 +107,18 @@ macOS 可自动选择出口网卡，实际使用的接口显示在节点地址�
 
 Mac 版安装到 ~/Applications/PortRelay.app，运行配置、日志和密钥位于 ~/Library/Application Support/PortRelay/。全新安装使用空白模板，在「设备同步」中配对。部署脚本优先使用已安装的用户配置目录，也可通过 PORTRELAY_HOME 指定。更新前先退出正在运行的应用。状态栏的「Dock 图标」支持始终显示、仅窗口打开时显示、始终隐藏。
 
-Windows 在本机安装 Go 后用 PowerShell 执行 `./scripts/install-windows.ps1`。程序和配置放在当前用户的 LocalAppData/PortRelay 下，开始菜单创建快捷方式。使用系统默认出口，管理通过本机 Web 页面完成。不要将私钥提交到仓库或放进公开安装包。
+### Windows x64 桌面预览
+
+运行 `./scripts/build-windows.sh` 交叉编译桌面程序和独立核心，默认输出至 `dist/preview`，不覆盖已签名发布包。预览沿用 1.1.12 版本基线，未发布至更新通道。已有 1.1.12 安装包仍是原来的 Web 版。
+
+解压预览 ZIP 后在 PowerShell 中运行 `./scripts/install-windows.ps1`。也可在已安装 Go 的 Windows 源码目录运行同一脚本。使用 `-NoStart` 可仅安装。升级前先从托盘退出。安装目录为 `%LOCALAPPDATA%\PortRelay`，配置和密钥留在本机。安装脚本保存已有程序和快捷方式的临时副本。默认启动时最多等待 40 秒确认桌面和核心就绪，失败会尝试恢复副本。
+
+- 开始菜单和双击桌面程序打开管理窗口，关闭窗口会释放 WebView2，转发继续运行。缺少 WebView2 时使用默认浏览器。再次启动会通知已有实例打开窗口。
+- 左键托盘图标打开窗口。右键可切换转发和登录自启、断开连接、重启核心、打开配置目录或退出。登录自启使用 `--login` 静默进入托盘。退出会停止核心。日志位于安装目录的 `desktop.log`。
+- 主直连与节点网卡支持 `auto`、`system` 和 Windows 网卡名称。`auto` 根据当前系统路由为每次新连接查询目标出口并绑定，系统选中的虚拟网卡也可能被使用。`system` 不主动绑定。需要固定出口时请填写本机的网卡名称，例如 `Wi-Fi`。已有连接不迁移。
+- 独立核心通过 `go build .` 构建，Windows 桌面构建额外指定 `-tags desktop -ldflags '-H=windowsgui'`。桌面程序和核心更新文件不可互换。
+- Windows 实机测试可在结束现有客户端后运行 `./scripts/test-windows.ps1 -Package <预览包路径>`。脚本在临时目录启动空白客户端，检查静默启动、重复实例、转发状态、重启和断开，再清理临时目录。还需使用桌面会话验证窗口、托盘、登录自启和网络切换。
+
 
 ## 直连与维护
 

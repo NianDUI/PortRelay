@@ -78,7 +78,11 @@ func startupItem(configPath string) loginItem {
 			return loginItem{}
 		}
 		programs := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")
-		return loginItem{label: "登录时启动 PortRelay", path: filepath.Join(programs, "Startup", "PortRelay.lnk"), source: filepath.Join(programs, "PortRelay.lnk")}
+		source := filepath.Join(filepath.Dir(configPath), "PortRelay-login.lnk")
+		if _, err := os.Stat(source); os.IsNotExist(err) {
+			source = filepath.Join(programs, "PortRelay.lnk")
+		}
+		return loginItem{label: "登录时启动 PortRelay", path: filepath.Join(programs, "Startup", "PortRelay.lnk"), source: source}
 	case "android":
 		return loginItem{label: "开机解锁后启动 PortRelay", path: configPath + ".autostart", content: []byte("1")}
 	}

@@ -644,7 +644,13 @@ func run(path string) error {
 	}
 }
 
+// Set only by the Windows GUI build. Workers always use the regular CLI path.
+var desktopMain func() bool
+
 func main() {
+	if !worker && desktopMain != nil && desktopMain() {
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "core-build" {
 		fmt.Print(release.CoreBuild)
 		return
