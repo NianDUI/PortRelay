@@ -1,5 +1,7 @@
 # PortRelay
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-orange)](./LICENSE)
+
 ## 首次部署
 
 文档和模板使用示例地址。按需将 `server.example.json`、`exit.example.json`、`scripts/fleet.example.txt` 和 `scripts/exits.example.txt` 复制为去掉 `.example` 的本机文件，替换地址和端口。客户端可从 `android/assets/client.json` 的空白配置开始。请单独保管私钥和本机配置。
@@ -215,3 +217,9 @@ Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运�
 在仪表盘点击电源按钮，或打开「工具 → 本机启动设置」。Mac 菜单栏也能切换。关闭转发会结束现有业务连接、释放本机映射端口并停止自动测速。管理页、同步和手动诊断仍可用。「断开全部」只结束现有连接，监听继续。开启时若有端口被占用，所有映射保持关闭，解决冲突后可再次开启。
 
 自启默认关闭。macOS 13 及以上的新版应用使用系统原生登录项，可在「系统设置 → 通用 → 登录项与扩展 → 登录时打开」查看。Mac 和 Windows 在当前用户登录后启动，Windows 需先使用安装脚本生成开始菜单快捷方式。Android 在开机解锁后启动前台服务，部分设备需在系统中允许后台自启。自启保留最近一次转发状态。两个开关都仅对本机有效，修改不会同步到其他设备。
+
+## 开源协议
+
+PortRelay 采用 [MIT 许可证](./LICENSE)。
+
+Copyright (c) 2026 NianDUI
