@@ -16,7 +16,7 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
  await p.evaluate(()=>{
   suspendStream()
   const key='127.0.0.1:13000',h='192.0.2.1',now=Date.now()/1000
-  state={config:{routes:[{listen:key,name:'test'}]},rows:{[key]:{policy:{mesh:'adaptive'},upRate:0,downRate:0}}}
+  state={config:{routes:[{listen:key,name:'test',serverRoute:'xray',direct:'198.100.200.101:443'}]},rows:{[key]:{policy:{mesh:'adaptive'},upRate:0,downRate:0}}}
   state.config.relays=[{host:h,type:'tcp',ports:[8443,8443]}]
   state.mesh={capabilities:{},flows:[],paths:{}}
   state.rows[key].active={}
@@ -27,6 +27,14 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
  })
  for(const width of [1060,390]){
   await p.setViewportSize({width,height:800})
+  await p.evaluate(()=>{meshCache='';drawMesh(state)})
+  const target=p.locator('.routePlot .destination')
+  assert.equal(await target.locator('.subline').textContent(),'198.100.200.101')
+  assert.equal(await target.locator('title').textContent(),'198.100.200.101:443')
+  assert(await target.locator('.subline').evaluate(el=>{
+   const box=el.getBoundingClientRect(),svg=el.ownerSVGElement.getBoundingClientRect()
+   return box.right<=svg.right&&box.left>el.ownerSVGElement.querySelector('.relayCard rect').getBoundingClientRect().right
+  }))
   const text=await p.locator('#meshPaths').innerText()
   for(const label of ['TCP 握手','22 ms','握手成功','业务峰值','原生 HTTPS','端口 8443','仅外部 TCP'])assert(text.includes(label),label)
   assert(!text.includes('管理通道'))
@@ -50,6 +58,11 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   drawMesh(state)
  })
  assert((await p.locator('#meshPaths').innerText()).includes('1 / 1 可达'))
+ assert.deepEqual(await p.evaluate(()=>[
+  meshDestination({direct:'[2001:db8::1]:443'}),
+  meshDestination({alternate:'192.0.2.1:123',serverRoute:'test'}),
+  meshDestination({serverRoute:'backend'}),meshDestination({name:'route'})
+ ]),['2001:db8::1','192.0.2.1','backend','route'])
  assert.deepEqual(errors,[])
  console.log('External TCP topology passed')
  }finally{await browser.close()}

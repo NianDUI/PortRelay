@@ -570,6 +570,10 @@ function rateText(key,v,cls=''){
  const value=meshReadout.values.get(key)||v
  return '<span class="'+cls+'" data-rate-key="'+esc(key)+'" title="每 2 秒更新一次平均速率">'+meshRates(value)+'</span>'
 }
+function meshDestination(r){
+ const address=r.direct||r.alternate
+ return address?address.replace(/:[0-9]+$/,'').replace(/^\[|\]$/g,''):r.serverRoute||r.name
+}
 function meshMap(hosts,rows,pick,r,s,direct){
  const mobile=$('meshPaths').clientWidth<625
  const w=mobile?344:790,step=mobile?76:84,half=mobile?78:106
@@ -613,8 +617,18 @@ function meshMap(hosts,rows,pick,r,s,direct){
   return icon(name).replace('width="18" height="18"','x="'+(x-sz/2)+'" y="'+(y-sz/2)+'" width="'+sz+'" height="'+sz+'"')
  }
  function endpoint(x,name,label,caption,role){
-  const y=mid
-  pins.push('<g transform="translate('+x+' '+y+')" class="mapPin '+role+'"><circle class="disc" r="'+port+'"/>'+glyph(name,0,0,mobile?20:26)+'<text y="'+(port+18)+'">'+label+'</text><text class="subline" y="'+(port+33)+'">'+esc(caption.slice(0,mobile?8:18))+'</text></g>')
+  const target=role==='destination',limit=mobile?15:18
+  const lines=Array.from(caption)
+  const parts=[]
+  while(lines.length&&parts.length<3)parts.push(lines.splice(0,limit).join(''))
+  if(lines.length)parts[2]=parts[2].slice(0,-1)+'…'
+  const text=parts.map((part,i)=>{
+   const dx=mobile&&target?-17:0
+   const fit=mobile&&target&&part.length>=13?' textLength="82" lengthAdjust="spacingAndGlyphs"':''
+   return '<text class="subline" x="'+dx+'" y="'+(port+33+i*13)+'"'+fit+'>'+esc(part)+'</text>'
+  }).join('')
+  const title=target?(r.direct||r.alternate||caption):r.listen
+  pins.push('<g transform="translate('+x+' '+mid+')" class="mapPin '+role+'"><title>'+esc(title)+'</title><circle class="disc" r="'+port+'"/>'+glyph(name,0,0,mobile?20:26)+'<text y="'+(port+18)+'">'+label+'</text>'+text+'</g>')
  }
  for(const [host,y] of ys){
   const check=s.checks?.[host],entry=host===pick?.host,exit=host===focus
@@ -641,7 +655,7 @@ function meshMap(hosts,rows,pick,r,s,direct){
   for(const [label,v] of direct)track(label,path,v)
  }
  endpoint(start,'devices','本机',r.listen.split(':').at(-1),'origin')
- endpoint(end,'groups','目标',r.serverRoute||r.name,'destination')
+ endpoint(end,'groups','目标',meshDestination(r),'destination')
  const layout=esc(JSON.stringify([hosts,w,h]))
  return '<div class="netGraph"><svg class="routePlot" data-layout="'+layout+'" viewBox="0 0 '+w+' '+h+'" role="group" aria-label="中转拓扑，点选节点预览路径">'+links.join('')+selected.join('')+tracks.join('')+pins.join('')+'</svg></div>'+
  '<div class="netLegend"><span>选中</span><span>使用中</span><span>异常</span><span class="flowUp">上传</span><span class="flowDown">下载</span>'+(pick?'<button data-cycle="-1" aria-label="上一条路径">‹</button><button data-cycle="1" aria-label="下一条路径">›</button>':'')+'</div>'
@@ -663,7 +677,7 @@ function meshObservations(p){
  return (parts.length?'<div class="netFoot">'+parts.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>':'')+(q?.error?'<p class="netProblem">聚合建连 · '+esc(q.error)+'</p>':'')
 }
 function meshDetail(p,s,r){
- const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.serverRoute||r.name
+ const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.alternate||r.serverRoute||r.name
  const hop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
  if(p.external){
   const e=p.external,latency=check?.at&&!check.error?(check.ms===0?'<1 ms':meshMS(check.ms)):''
@@ -672,7 +686,7 @@ function meshDetail(p,s,r){
   const peak=e.peak?'业务峰值 '+mb(e.peak)+' · 5 秒均值 · '+clock(e.peakAt*1000):''
   const details=[e.failed?'最近一次下载测速失败':'',sample,peak].filter(Boolean)
   return '<div class="netDetails">'+hop('本机',r.listen,tcp)+hop('外部 TCP',p.host,e.port?'端口 '+e.port:'固定转发')+
-   hop('映射',r.name,'外部转发，末段不可测')+'</div><div class="netFoot">'+
+   hop('映射目标',dst,'外部转发，末段不可测')+'</div><div class="netFoot">'+
    chip(p.status,p.bad?'bad':latency?'good':'')+(p.count?chip(p.count+' 个连接','blue'):'')+
    details.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>'+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
  }
@@ -722,7 +736,7 @@ function drawMesh(s){
   const type=p.bond?'聚合':p.via?'多跳':s.mesh.capabilities[p.host]?'单跳':'外部 TCP'
   const stage=p.bulk&&p.small?'混合':p.bulk?'大流量':p.small?'小流量':p.up||p.down?'传输中':'已连接'
   const mode=type+' · '+stage
-  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,p.external?r.name:r.direct||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
+  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,r.direct||r.alternate||r.serverRoute||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
  })
  if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
   live.push('<div><span>'+esc(label)+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
