@@ -50,7 +50,7 @@ function Install-RelayPackage($root, $dest, $startMenu, $startup, [switch]$NoSta
         if (Test-Path -LiteralPath 'portrelay.exe') {
             Copy-Item -LiteralPath 'portrelay.exe' -Destination $staged
         } else {
-            go build -tags desktop -ldflags '-H=windowsgui -s -w' -o $staged .
+            go build -tags desktop -ldflags '-H=windowsgui -s -w' -o $staged ./cmd/portrelay
             if ($LASTEXITCODE -ne 0) { throw 'Go build failed' }
         }
         $fresh = -not (Test-Path -LiteralPath $config)

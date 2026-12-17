@@ -23,7 +23,7 @@ case "$(remote uname -m)" in
   *) echo "无法确定 Linux 架构"; exit 1 ;;
 esac
 if [[ ! -d "$data/keys" ]]; then
-  go build -o "$work/core" .
+  go build -o "$work/core" ./cmd/portrelay
   (cd "$work" && ./core init)
   mkdir -m 700 "$data/keys"
   cp "$work"/keys/client.{key,crt} "$data/keys/"
@@ -42,7 +42,7 @@ if [[ ${PORTRELAY_RELEASE:-} == signed ]];then
   go run ./cmd/release verify
   cp "dist/portrelay-linux-$arch" "$work/portrelay-linux"
 else
-  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags="-s -w" -o "$work/portrelay-linux" .
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags="-s -w" -o "$work/portrelay-linux" ./cmd/portrelay
 fi
 COPYFILE_DISABLE=1 tar -C "$work" -czf - portrelay-linux server.json portrelay.service client.crt server-install.sh |
   remote 'set -eu; umask 077; stage=$(mktemp -d); trap '\''rm -rf "$stage"'\'' EXIT; cd "$stage"; tar xzf -; chmod 700 portrelay-linux; bash server-install.sh' > "$work/peer.crt"

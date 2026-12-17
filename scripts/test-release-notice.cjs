@@ -1,6 +1,6 @@
 // Run from the project root with playwright-core and Chrome. All requests are intercepted.
 const {chromium}=require('playwright-core'),fs=require('fs'),assert=require('assert')
-const read=name=>fs.readFileSync(name,'utf8')
+const read=name=>fs.readFileSync('web/'+name,'utf8')
 const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).replace('/*LIVE_JS*/',()=>read('live.js')).replace('/*LIVE_CSS*/',()=>read('live.css'))
 ;(async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true})

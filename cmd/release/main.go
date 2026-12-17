@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"portrelay/internal/release"
+	"portrelay/web"
 	"strings"
 	"time"
 )
@@ -50,7 +51,7 @@ func main() {
 			log.Fatal("签名密钥不匹配")
 		}
 		m := release.Manifest{CoreAPI: release.CoreAPI, CoreBuild: release.CoreBuild, CoreVersion: release.CoreVersion, Cores: map[string]release.Artifact{}, Version: release.Version, Build: release.Build, Files: map[string]release.Artifact{}}
-		m.Rules, e = os.ReadFile("strategy.json")
+		m.Rules, e = os.ReadFile("internal/core/strategy.json")
 		check(e)
 		for p, f := range release.CoreFiles {
 			a, e := release.Inspect(filepath.Join("dist", f))
@@ -91,11 +92,9 @@ func main() {
 				}
 			}
 		}
-		read := func(name string) string { b, e := os.ReadFile(name); check(e); return string(b) }
-		page := strings.NewReplacer("<!--LIVE-->", read("live.html"), "/*LIVE_JS*/", read("live.js"), "/*LIVE_CSS*/", read("live.css")).Replace(read("index.html"))
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
-		_, e = gz.Write([]byte(page))
+		_, e = gz.Write(web.Page())
 		check(e)
 		check(gz.Close())
 		m.Web = buf.Bytes()

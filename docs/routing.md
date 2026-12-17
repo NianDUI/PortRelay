@@ -86,4 +86,4 @@
 
 ## 策略参数
 
-- strategy.json 的 version 递增。trafficScale 缩放大流量阈值，loadMode 选择 peak（上下行取较大值）或 sum（求和），failureWeight 调整带宽评分的失败惩罚。failureCost、hopCost、activeCost、capacityCost 分别影响多跳路径的失败、额外跳数、并发和容量开销，cooldownSeconds 控制失败冷却。修改后使用 scripts/publish-web.sh 发布。策略回退保留版本上限，避免自动应用刚撤销的版本。
+- `internal/core/strategy.json` 的 version 递增。trafficScale 缩放大流量阈值，loadMode 选择 peak（上下行取较大值）或 sum（求和），failureWeight 调整带宽评分的失败惩罚。failureCost、hopCost、activeCost、capacityCost 分别影响多跳路径的失败、额外跳数、并发和容量开销，cooldownSeconds 控制失败冷却。修改后使用 scripts/publish-web.sh 发布。策略回退保留版本上限，避免自动应用刚撤销的版本。

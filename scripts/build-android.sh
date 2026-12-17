@@ -13,7 +13,7 @@ ndk=${ANDROID_NDK_HOME:-"$sdk/ndk/28.2.13676358"}
 case "$(uname -s)" in Darwin) host=darwin-x86_64;; Linux) host=linux-x86_64;; *) echo "Unsupported NDK host" >&2; exit 1;; esac
 cc="$ndk/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android26-clang"
 [[ -x "$cc" ]] || { echo "Set ANDROID_NDK_HOME to the installed NDK" >&2; exit 1; }
-CC="$cc" GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -ldflags="-s -w" -o "$w/lib/arm64-v8a/libportrelay.so" .
+CC="$cc" GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -ldflags="-s -w" -o "$w/lib/arm64-v8a/libportrelay.so" ./cmd/portrelay
 "$tools/aapt2" compile --dir android/res -o "$w/resources.zip"
 mkdir -p "$w/assets"
 cp android/assets/client.json LICENSE "$w/assets/"

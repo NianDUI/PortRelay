@@ -31,10 +31,9 @@ with tempfile.TemporaryDirectory() as tmp,socketserver.ThreadingTCPServer(('127.
  d=pathlib.Path(tmp);hub=d/'hub';hub.mkdir()
  web,control,local=free(),free(),free()
  old=d/'old';old.mkdir()
- for pattern in ('*.go','go.*','*.html','live.*','strategy.json'):
-  for f in root.glob(pattern):shutil.copy(f,old)
- shutil.copytree('internal',old/'internal')
- shutil.copytree('icons',old/'icons')
+ for file in ('go.mod','go.sum'):shutil.copy(root/file,old)
+ for folder in ('internal','icons','web','windows','cmd/portrelay'):
+  shutil.copytree(root/folder,old/folder)
  src=old/'internal/release/release.go'
  import re
  s=src.read_text()
@@ -42,10 +41,10 @@ with tempfile.TemporaryDirectory() as tmp,socketserver.ThreadingTCPServer(('127.
  s=re.sub(r'const CoreVersion = ".*"','const CoreVersion = "test-old"',s)
  src.write_text(s)
  # Inject a launch failure into the isolated supervisor only.
- supervisor=old/'supervisor.go'
+ supervisor=old/'internal/core/supervisor.go'
  supervisor.write_text(supervisor.read_text().replace('p, e := launch(bin, path)', '''if _,err:=os.Stat("fail-next");len(raw)>0&&err==nil{os.Remove("fail-next");return fmt.Errorf("test: cannot launch")}
   p, e := launch(bin, path)'''))
- sp.check_call(['go','build','-o','shell','.'],cwd=old)
+ sp.check_call(['go','build','-o','shell','./cmd/portrelay'],cwd=old)
  bin=root/'portrelay-mac'
  sp.check_call([bin,'init'],cwd=hub)
  shutil.copytree(hub/'keys',old/'keys');shutil.copy(hub/'keys/server.crt',old/'keys/127.0.0.1.crt')

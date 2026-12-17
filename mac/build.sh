@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/PortRelay.iconset"
 swift mac/Icon.swift "$work/PortRelay.iconset" "$app/Resources"
 iconutil -c icns "$work/PortRelay.iconset" -o "$app/Resources/PortRelay.icns"
-go build -o portrelay-mac .
+go build -o portrelay-mac ./cmd/portrelay
 cp android/assets/client.json "$app/Resources/starter.json"
 cp portrelay-mac LICENSE "$app/Resources/"
 swiftc -O mac/main.swift mac/AppView.swift -o "$app/MacOS/PortRelay"

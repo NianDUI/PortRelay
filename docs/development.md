@@ -2,15 +2,28 @@
 
 # 构建、测试与发布
 
+## 源码目录
+
+| 目录 | 内容 |
+| --- | --- |
+| [cmd/portrelay](../cmd/portrelay) | 客户端、中转和聚合出口共用的程序入口 |
+| [internal/core](../internal/core) | Go 转发核心、配置、管理接口、策略与测试 |
+| [web](../web) | 管理页的 HTML、CSS、JavaScript 及资源嵌入代码 |
+| [mac](../mac)、[windows](../windows)、[android](../android) | 各平台的应用窗口、托盘或移动端服务 |
+| [icons](../icons) | 管理页和 Windows 托盘使用的图标 |
+| [cmd/release](../cmd/release) | 生成和校验签名发布清单 |
+
+在仓库根目录运行 `go run ./cmd/portrelay version` 检查入口。内置页面和签名热更新都通过 `web.Page()` 生成，运行时无需单独复制 `web/` 目录。
+
 ## 本地构建
 
-在仓库根目录运行 `go test -race ./...` 和 `go vet ./...`。运行 `./mac/build.sh` 构建本地签名的 Mac 应用。运行 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o portrelay-linux .` 构建 Linux 服务端。
+在仓库根目录运行 `go test -race ./...` 和 `go vet ./...`。运行 `./mac/build.sh` 构建本地签名的 Mac 应用。运行 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o portrelay-linux ./cmd/portrelay` 构建 Linux 服务端。
 
-- 独立核心通过 `go build .` 构建，Windows 桌面构建额外指定 `-tags desktop -ldflags '-H=windowsgui'`。桌面程序和核心更新文件不可互换。
+- 独立核心通过 `go build ./cmd/portrelay` 构建，Windows 桌面构建额外指定 `-tags desktop -ldflags '-H=windowsgui'`。桌面程序和核心更新文件不可互换。
 
 ### 图标资源
 
-Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运行 ./scripts/build-icons.sh，提交 icons/ 下的图标与 icon_windows_amd64.syso，供网页和 Windows 构建直接使用。安卓自适应图标由 android/res/drawable/relay_mark.xml 按同一坐标绘制，浅色和深色配色分别位于 values 和 values-night 的 icon.xml。系统桌面可能缓存主题切换前的图标。
+Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运行 ./scripts/build-icons.sh，提交 icons/ 下的图标与 `cmd/portrelay/icon_windows_amd64.syso`，供网页和 Windows 构建直接使用。安卓自适应图标由 android/res/drawable/relay_mark.xml 按同一坐标绘制，浅色和深色配色分别位于 values 和 values-night 的 icon.xml。系统桌面可能缓存主题切换前的图标。
 
 ## 开发验收
 

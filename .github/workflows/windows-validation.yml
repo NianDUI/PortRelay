@@ -24,7 +24,7 @@ jobs:
           Copy-Item scripts/install-windows.ps1 "$dir/scripts/"
           Copy-Item android/assets/client.json "$dir/android/assets/"
           Copy-Item LICENSE "$dir/"
-          go build -tags desktop -ldflags '-H=windowsgui -s -w' -o "$dir/portrelay.exe" .
+          go build -tags desktop -ldflags '-H=windowsgui -s -w' -o "$dir/portrelay.exe" ./cmd/portrelay
           if ($LASTEXITCODE) { throw 'Desktop build failed' }
           Compress-Archive "$dir/*" "$env:RUNNER_TEMP/PortRelay.zip"
       - name: File rollback tests

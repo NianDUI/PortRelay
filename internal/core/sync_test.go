@@ -1,0 +1,260 @@
+package core
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDeviceSync(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	admin := t.TempDir()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	keys := filepath.Join(admin, "keys")
+	must(os.Mkdir(keys, 0700))
+	must(createIdentity(keys, "client"))
+	adminCert, e := os.ReadFile(filepath.Join(keys, "client.crt"))
+	must(e)
+	adminKey, e := tls.LoadX509KeyPair(filepath.Join(keys, "client.crt"), filepath.Join(keys, "client.key"))
+	must(e)
+	server := func() (syncNode, *syncHub) {
+		dir := t.TempDir()
+		k := filepath.Join(dir, "keys")
+		must(os.Mkdir(k, 0700))
+		must(createIdentity(k, "server"))
+		must(os.WriteFile(filepath.Join(k, "client.crt"), adminCert, 0600))
+		cfg, e := identity(dir, "server")
+		must(e)
+		graph, e := loadMesh(dir, cfg)
+		must(e)
+		l, e := net.Listen("tcp4", "127.0.0.1:0")
+		must(e)
+		t.Cleanup(func() { l.Close() })
+		go graph.hub.mirrorLoop(ctx)
+		go func() {
+			for {
+				conn, e := l.Accept()
+				if e != nil {
+					return
+				}
+				go serveLeaseGraph(conn, config{Host: "127.0.0.1", Ports: []int{0, 0}}, cfg, nil, graph)
+			}
+		}()
+		return syncNode{"127.0.0.1", l.Addr().(*net.TCPAddr).Port, graph.cert.Certificate[0]}, graph.hub
+	}
+	master, h := server()
+	replica, rh := server()
+	raw := []byte(`{"mode":"client","interface":"system","web":"127.0.0.1:16380","routes":[{"name":"first","disabled":true,"listen":"127.0.0.1:44021","direct":"192.0.2.5:9000"}]}`)
+	cfg, e := parseConfig(raw)
+	must(e)
+	p := profile{sharedConfig(cfg), map[string][]byte{master.Host: master.Cert}}
+	call := func(n syncNode, key tls.Certificate, q syncReq) syncResp {
+		t.Helper()
+		res, e := exchange(ctx, n, key, q)
+		must(e)
+		return res
+	}
+	setup := syncReq{Op: "setup", Nodes: []syncNode{master, replica}, Profile: &p}
+	for _, n := range setup.Nodes {
+		call(n, adminKey, setup)
+	}
+	invite := call(master, adminKey, syncReq{Op: "invite"})
+	phone := t.TempDir()
+	m := &manager{ctx: ctx, path: filepath.Join(phone, "client.json")}
+	c := cloneConfig(cfg)
+	c.Routes[0].Name = "phone"
+	c.Interface = "auto"
+	c.Web = "127.0.0.1:16400"
+	must(m.apply(c, false))
+	a := newSyncAgent(m)
+	must(a.identity(true))
+	pair := syncReq{Op: "pair", Name: "phone", Code: invite.Code, Profile: &profile{Config: sharedConfig(c)}}
+	if !call(master, a.cert, pair).Pending {
+		t.Fatal("approval missing")
+	}
+	if _, e = exchange(ctx, master, a.cert, pair); e == nil {
+		t.Fatal("replay")
+	}
+	out := call(master, adminKey, syncReq{Op: "pull"})
+	if len(out.Devices) != 1 || out.Devices[0].Proposal.Routes[0].Name != "phone" {
+		t.Fatal("preview missing")
+	}
+	id := out.Devices[0].ID
+	call(master, adminKey, syncReq{Op: "approve", ID: id, Base: 1, Writer: true})
+	out = call(master, a.cert, syncReq{Op: "pull"})
+	if out.Current.Version != 2 || out.Current.Profile.Config.Routes[0].Name != "phone" {
+		t.Fatal("upload")
+	}
+	a.local.Pending = true
+	must(a.record(out, "", false))
+	if _, e = a.action(ctx, syncAction{Action: "rename", Name: "  手机一  "}); e != nil {
+		t.Fatal(e)
+	}
+	if newSyncAgent(m).status().Name != "手机一" {
+		t.Fatal("name not persisted")
+	}
+	for _, q := range []syncReq{{Op: "rename", ID: "other", Name: "bad"}, {Op: "alias", ID: id, Name: "bad"}, {Op: "rename", Name: " "}} {
+		if _, err := exchange(ctx, master, a.cert, q); err == nil {
+			t.Fatal("unexpected rename", q.Op)
+		}
+	}
+	r := call(master, adminKey, syncReq{Op: "alias", ID: id, Name: "工作手机"})
+	if len(r.Devices) != 1 || r.Devices[0].Name != "手机一" || r.Devices[0].Alias != "工作手机" || r.Devices[0].ID != id || !r.Devices[0].Writer || r.Current.Version != 2 {
+		t.Fatal("alias changed identity or history")
+	}
+	call(master, a.cert, syncReq{Op: "pull", deviceReport: deviceReport{LastSync: time.Now().Unix()}})
+	r = call(master, adminKey, syncReq{Op: "alias", ID: id})
+	if r.Devices[0].Alias != "" || r.Devices[0].AppVersion == "" || r.Devices[0].CoreVersion == "" || r.Devices[0].LastSync == 0 {
+		t.Fatal("report or clear failed")
+	}
+	clientCfg, e := identity(phone, "client")
+	must(e)
+	tryRelay := func() error {
+		l := lease{ctx: ctx, node: relay{Host: master.Host, Control: master.Control, Ports: []int{1, 65535}}}
+		defer l.release()
+		_, e := l.acquire(&client{cfg: clientCfg, dialer: net.Dialer{Timeout: 2 * time.Second}})
+		return e
+	}
+	must(tryRelay())
+	if _, e = exchange(ctx, master, a.cert, syncReq{Op: "push", Base: 1, Profile: &p}); e == nil {
+		t.Fatal("stale write")
+	}
+	out = call(master, adminKey, syncReq{Op: "rollback", Base: 2, Version: 1})
+	if out.Current.Version != 3 {
+		t.Fatal("version")
+	}
+	out = call(master, a.cert, syncReq{Op: "pull"})
+	must(a.record(out, "", false))
+	if m.cfg.Web != c.Web || m.cfg.Interface != "auto" || m.cfg.Routes[0].Name != "first" {
+		t.Fatal("local fields changed")
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		rh.Lock()
+		ver := rh.data.current().Version
+		rh.Unlock()
+		if ver == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("mirror", ver)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	copy := call(replica, a.cert, syncReq{Op: "pull"})
+	if copy.Current.Version != 3 {
+		t.Fatal("replica")
+	}
+	if _, e = exchange(ctx, replica, a.cert, syncReq{Op: "push", Base: 3, Profile: &p}); e == nil {
+		t.Fatal("writable replica")
+	}
+	call(master, adminKey, syncReq{Op: "revoke", ID: id})
+	if _, e = exchange(ctx, master, a.cert, syncReq{Op: "pull"}); e == nil {
+		t.Fatal("revocation")
+	}
+	if tryRelay() == nil {
+		t.Fatal("revoked device still connected")
+	}
+	if b, e := os.ReadFile(h.path); e != nil || !json.Valid(b) {
+		t.Fatal("hub store")
+	}
+}
+
+func TestDeviceLabel(t *testing.T) {
+	for _, tc := range []struct {
+		input     string
+		alias, ok bool
+	}{
+		{"  ", false, false}, {"  ", true, true}, {"我的电脑", false, true}, {"手机\n一", true, false},
+		{strings.Repeat("机", 40), false, true}, {strings.Repeat("机", 41), true, false},
+	} {
+		if _, e := deviceLabel(tc.input, tc.alias); (e == nil) != tc.ok {
+			t.Errorf("deviceLabel(%q) error %v", tc.input, e)
+		}
+	}
+}
+
+func TestOwnerNameLocalOnly(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys")
+	if e := os.Mkdir(keys, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := createIdentity(keys, "client"); e != nil {
+		t.Fatal(e)
+	}
+	m := &manager{path: filepath.Join(dir, "client.json")}
+	a := newSyncAgent(m)
+	a.local = localSync{Nodes: []syncNode{{Host: "192.0.2.1"}}, Version: 7, Digest: "unchanged", Name: "Mac"}
+	a.view.Owner = true
+	if _, e := a.action(context.Background(), syncAction{Action: "rename", Name: "家用电脑"}); e != nil {
+		t.Fatal(e)
+	}
+	b := newSyncAgent(m)
+	if b.local.Name != "家用电脑" || b.local.Version != 7 || b.local.Digest != "unchanged" || b.status().SystemName == "" {
+		t.Fatal("local metadata not preserved")
+	}
+}
+
+func TestSyncDeviceLocalRouting(t *testing.T) {
+	c, err := parseConfig([]byte(`{"mode":"client","web":"127.0.0.1:16380","interface":"wlan0","topologyMinutes":9,"routes":[{"name":"test","disabled":true,"listen":"127.0.0.1:22001","sharedListen":"127.0.0.1:22002","direct":""}],"relays":[{"host":"192.0.2.1","interface":"eth0","control":32000,"ports":[32001,32003]},{"host":"192.0.2.2","interface":"system","control":32000,"ports":[32001,32003]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := sharedConfig(c)
+	if err = validProfile(profile{Config: shared}); err != nil {
+		t.Fatal(err)
+	}
+	if shared.Web != "" || shared.TopologyMinutes != 0 || shared.Interface != "" || shared.Relays[0].Interface != "" || shared.Routes[0].Listen != "127.0.0.1:22002" {
+		t.Fatal("local settings escaped")
+	}
+	copy := cloneConfig(shared)
+	copy.TopologyMinutes = 6
+	if validProfile(profile{Config: copy}) == nil {
+		t.Fatal("accepted remote probe interval")
+	}
+	shared.Relays[0], shared.Relays[1] = shared.Relays[1], shared.Relays[0]
+	shared.Routes[0].Listen = "127.0.0.1:22003"
+	merged := mergeLocal(shared, c)
+	if merged.Interface != "wlan0" || merged.TopologyMinutes != 9 || merged.Relays[0].Interface != "system" || merged.Relays[1].Interface != "eth0" || merged.Routes[0].Listen != c.Routes[0].Listen || merged.Routes[0].SharedListen != "127.0.0.1:22003" {
+		t.Fatal("remote change replaced local settings")
+	}
+	if configDigest(merged) != configDigest(shared) {
+		t.Fatal("local override created sync loop")
+	}
+}
+
+func TestSyncOfflineConflict(t *testing.T) {
+	c, err := parseConfig([]byte(`{"mode":"client","web":"127.0.0.1:16380","routes":[{"name":"base","listen":"127.0.0.1:20001","disabled":true,"direct":""}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &manager{ctx: context.Background(), path: filepath.Join(t.TempDir(), "client.json"), cfg: cloneConfig(c)}
+	a := newSyncAgent(m)
+	a.local = localSync{Nodes: []syncNode{{Host: "127.0.0.1", Control: 32000}}, Version: 4, Digest: configDigest(c)}
+	m.cfg.Routes[0].Name = "offline"
+	r := syncResp{Writer: true, Current: &revision{Version: 4, Profile: profile{Config: sharedConfig(c)}}, Nodes: a.local.Nodes}
+	if err = a.record(r, "", true); err != nil || !a.status().Offline || a.status().Conflict || m.cfg.Routes[0].Name != "offline" {
+		t.Fatal("unchanged replica discarded offline changes", err)
+	}
+	r.Current.Version = 3
+	if a.record(r, "", true) == nil {
+		t.Fatal("accepted stale replica")
+	}
+	r.Current.Version = 5
+	r.Current.Profile.Config.Routes[0].Name = "remote"
+	if err = a.record(r, "", false); err != nil || !a.status().Conflict || m.cfg.Routes[0].Name != "offline" || a.local.Version != 4 {
+		t.Fatal("conflict not retained", err)
+	}
+}

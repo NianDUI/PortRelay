@@ -11,9 +11,9 @@ cp scripts/install-windows.ps1 "$w/scripts/"
 cp LICENSE "$w/"
 cp android/assets/client.json "$w/android/assets/"
 export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
-go build -tags desktop -ldflags='-H=windowsgui -s -w' -o "$w/portrelay.exe" .
-go build -ldflags='-H=windowsgui -s -w' -o "$w/core-windows-amd64.exe" .
-go list -tags desktop -deps -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}} {{.Module.Version}} {{.Module.Dir}}{{end}}{{end}}' . |
+go build -tags desktop -ldflags='-H=windowsgui -s -w' -o "$w/portrelay.exe" ./cmd/portrelay
+go build -ldflags='-H=windowsgui -s -w' -o "$w/core-windows-amd64.exe" ./cmd/portrelay
+go list -tags desktop -deps -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}} {{.Module.Version}} {{.Module.Dir}}{{end}}{{end}}' ./cmd/portrelay |
   LC_ALL=C sort -u | while read -r name version dir; do
     [[ -n "$name" ]] || continue
     printf '\n%s %s\n' "$name" "$version"
