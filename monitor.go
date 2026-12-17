@@ -73,8 +73,8 @@ func (r *routeState) report() map[string]any {
 		}
 	}
 	retry := int64(0)
-	if r.Policy.Direct == "prefer" && r.retryAt.Load() > now.UnixNano() {
-		retry = (r.retryAt.Load() - now.UnixNano() + 999999999) / 1000000000
+	if health := r.directState.Load(); r.Policy.Direct == "prefer" && !health.ready(now) {
+		retry = int64((health.retryAt.Sub(now) + time.Second - 1) / time.Second)
 	}
 	return map[string]any{"supportsAutoTopology": true, "supportsBulkRoles": true, "supportsBond": true, "holdLeft": max(0, m.holdUntil()-now.Unix()), "last": last, "bytes": total, "next": next, "spill": spill, "preference": pref, "policy": r.Policy,
 		"active": active, "count": count, "summary": summary, "attempts": attempts, "upload": m.upload, "download": m.download,

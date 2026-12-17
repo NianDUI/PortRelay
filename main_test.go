@@ -56,11 +56,49 @@ func TestDirectRetry(t *testing.T) {
 	r.Direct = unavailable.Addr().String()
 	unavailable.Close()
 	request("")
-	if r.retryAt.Load() <= time.Now().UnixNano() {
+	r.Direct = target.Addr().String()
+	request("direct")
+	r.Direct = unavailable.Addr().String()
+	request("")
+	request("")
+	if r.directState.Load().ready(time.Now()) {
 		t.Fatal("missing cooldown")
 	}
 	r.Direct = target.Addr().String()
 	request("")
-	r.retryAt.Store(time.Now().Add(-time.Second).UnixNano())
+	r.directState.Store(&directHealth{retryAt: time.Now().Add(-time.Second)})
 	request("direct")
+}
+
+func TestDirectFailureWaves(t *testing.T) {
+	r := new(routeState)
+	now := time.Now()
+	const interval = 3 * time.Second
+	r.failDirect(nil, now, interval)
+	first := r.directState.Load()
+	r.failDirect(nil, now, interval)
+	if first == nil || !first.ready(now) || r.directState.Load() != first {
+		t.Fatal("parallel failures counted twice")
+	}
+	now = now.Add(4 * time.Second)
+	if r.failDirect(first, now, interval) {
+		t.Fatal("isolated timeout caused cooldown")
+	}
+	second := r.directState.Load()
+	if !r.failDirect(second, now.Add(time.Second), interval) {
+		t.Fatal("consecutive failures ignored")
+	}
+	cooled := r.directState.Load()
+	if cooled.ready(now.Add(3*time.Second)) || !cooled.ready(now.Add(4*time.Second)) {
+		t.Fatal("incorrect retry deadline")
+	}
+	if r.failDirect(cooled, now.Add(10*time.Second), interval) {
+		t.Fatal("old cooldown affected a later isolated failure")
+	}
+	stale := r.directState.Load()
+	r.directState.Store(&directHealth{})
+	r.failDirect(stale, now.Add(11*time.Second), interval)
+	if !r.directState.Load().failedAt.IsZero() {
+		t.Fatal("stale failure after recovery")
+	}
 }

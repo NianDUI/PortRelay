@@ -104,10 +104,10 @@ func parseConfig(data []byte) (config, error) {
 	}
 	if c.Mode == "client" {
 		if c.DirectTimeout == "" {
-			c.DirectTimeout = "1s"
+			c.DirectTimeout = "2s"
 		}
 		if c.RetryAfter == "" {
-			c.RetryAfter = "15s"
+			c.RetryAfter = "3s"
 		}
 		if c.Penalty == "" {
 			c.Penalty = "60s"
@@ -279,10 +279,10 @@ func serveData(raw net.Conn, cfg *tls.Config, targets map[string]string, graph *
 
 type routeState struct {
 	route
-	retryAt atomic.Int64
-	penalty time.Duration
-	stats   *metrics
-	pools   []*pool
+	directState atomic.Pointer[directHealth]
+	penalty     time.Duration
+	stats       *metrics
+	pools       []*pool
 }
 type client struct {
 	capability                atomic.Int32
@@ -360,7 +360,8 @@ func (c *client) rotate(ctx context.Context, interval time.Duration) {
 }
 func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 	name := r.Name
-	if r.Policy.Direct != "relay" && (r.Direct != "" || r.Alternate != "") && (r.Policy.Direct == "only" || time.Now().UnixNano() >= r.retryAt.Load()) {
+	health := r.directState.Load()
+	if r.Policy.Direct != "relay" && (r.Direct != "" || r.Alternate != "") && (r.Policy.Direct == "only" || health.ready(time.Now())) {
 		directTimeout, retryAfter := c.directTimeout, c.retryAfter
 		if r.DirectTimeout != "" {
 			directTimeout, _ = time.ParseDuration(r.DirectTimeout)
@@ -371,7 +372,7 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 		remote, label, err := c.dialDirect(ctx, r, directTimeout)
 		if err == nil {
 			defer remote.Close()
-			r.retryAt.Store(0)
+			r.directState.Store(&directHealth{})
 			log.Printf("%s %s %s", name, label, remote.RemoteAddr())
 			r.pipe(ctx, local, remote, label, nil)
 			return
@@ -379,8 +380,11 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 		if ctx.Err() != nil {
 			return
 		}
-		r.retryAt.Store(time.Now().Add(retryAfter).UnixNano())
-		log.Printf("%s 直连失败，%s 后允许重试: %v", name, retryAfter, err)
+		if r.Policy.Direct != "only" && r.failDirect(health, time.Now(), retryAfter) {
+			log.Printf("%s 直连连续失败，%s 后允许重试: %v", name, retryAfter, err)
+		} else {
+			log.Printf("%s 本次直连失败: %v", name, err)
+		}
 	}
 
 	if r.Policy.Direct == "only" {

@@ -66,3 +66,27 @@ func (c *client) dialDirect(parent context.Context, r *routeState, limit time.Du
 	}
 	return nil, "", net.ErrClosed
 }
+
+// Only one failure per concurrent wave counts. A successful dial replaces the
+// snapshot, so older timeouts cannot put a recovered route back on cooldown.
+type directHealth struct {
+	failedAt, retryAt time.Time
+}
+
+func (h *directHealth) ready(now time.Time) bool {
+	return h == nil || !now.Before(h.retryAt)
+}
+
+func (r *routeState) failDirect(previous *directHealth, now time.Time, interval time.Duration) bool {
+	next := &directHealth{failedAt: now}
+	if previous != nil {
+		last := previous.failedAt
+		if !previous.retryAt.IsZero() {
+			last = previous.retryAt
+		}
+		if !last.IsZero() && now.Sub(last) <= interval {
+			next.retryAt = now.Add(interval)
+		}
+	}
+	return r.directState.CompareAndSwap(previous, next) && !next.retryAt.IsZero()
+}
