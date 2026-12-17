@@ -38,3 +38,12 @@
  <section id="updates" hidden><div class="row"><h3 id="webVersionHeading">页面热更新</h3><div class="tools"><button id="checkWeb">检查并刷新页面</button><button id="resetWeb">恢复内置页面</button></div></div><p id="webStatus" role="status">打开时自动检查，页面更新无需安装应用</p><div class="row"><h3>程序更新</h3><button id="checkRelease">检查更新</button></div><p id="releaseStatus" role="status" style="white-space:pre-line"></p><div class="tools"><button id="upgradeCore" hidden>切换核心</button><button id="rollbackCore" hidden>切回上一核心</button><button id="rollbackRules" hidden>切回上一策略</button><button id="getRelease" hidden>下载并校验</button><a id="openRelease" hidden>打开安装包</a></div></section>
  <div id="syncRecords"></div>
 </div>
+<dialog id="releaseNotice" aria-labelledby="noticeTitle" aria-describedby="noticeText">
+ <h3 id="noticeTitle">发现新版本</h3>
+ <p id="noticeText"></p>
+ <div class="tools">
+  <button id="skipVersion">跳过此版本</button>
+  <button id="laterVersion">稍后</button>
+  <button class="primary" id="reviewVersion" autofocus>查看更新</button>
+ </div>
+</dialog>

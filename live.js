@@ -353,6 +353,7 @@ function suspendStream(){
 window.setRelayVisible=visible=>{
  window.relaySuspended=!visible
  if(visible)setTimeout(()=>refreshWeb(),500)
+ scheduleRelease()
  subscribe()
 }
 function subscribe(){
@@ -830,7 +831,7 @@ function drawDevices(d){
  if(syncInfo?.key===key)return
  syncInfo={...d,key}
  const admin=d.Owner,paired=d.Enabled&&!d.Pending
- if(paired&&$('updates').hidden)setTimeout(()=>refreshWeb(),500)
+ if(paired&&$('updates').hidden){setTimeout(()=>refreshWeb(),500);scheduleRelease()}
  $('updates').hidden=!paired
  $('joinBox').hidden=d.Enabled
  $('scanPair').hidden=!location.search.includes('android')
@@ -927,24 +928,100 @@ $('devices').onclick=async e=>{
  finally{b.disabled=false;syncWorking=false;syncInfo=null;const r=await fetch('/api/sync');if(r.ok)drawDevices(await r.json())}
 }
 
+// The signed update endpoint is also used by older installed cores.
+const releaseNotice=$('releaseNotice'),releaseInterval=6*60*60*1000
+let releaseTimer,releaseBusy=false,releaseDue=0,releaseSerial=0,noticeVersions=[],noticeInfo
+const skippedHere=new Set()
+function versionSkipped(version){
+ const key='portrelay.skip.'+encodeURIComponent(version)
+ if(skippedHere.has(key))return true
+ try{if(localStorage.getItem(key)==='1')return true}catch{}
+ try{return document.cookie.split(';').some(v=>v.trim()===key+'=1')}catch{return false}
+}
+function skipVersion(version){
+ const key='portrelay.skip.'+encodeURIComponent(version)
+ skippedHere.add(key)
+ try{localStorage.setItem(key,'1');return}catch{}
+ // Android WebViews with DOM storage disabled can still persist cookies.
+ try{document.cookie=key+'=1; Max-Age=31536000; Path=/; SameSite=Strict'}catch{}
+}
+function releaseRequest(download=false,signal){
+ return fetch('/api/sync',{method:'POST',signal,headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:download?'getUpdate':'checkUpdate'})})
+}
+function offerRelease(d){
+ const app=d.available&&(d.newVersion||/^可更新到\s+(\S+)/.exec(d.status||'')?.[1])
+ const items=[[app,'应用'],[d.newCore,'转发核心']].filter(([v])=>v&&!versionSkipped(v))
+ if(!items.length)return
+ noticeInfo=d
+ noticeVersions=[...new Set(items.map(([v])=>v))]
+ $('noticeTitle').textContent='发现新版本 '+noticeVersions.join(' / ')
+ $('noticeText').textContent=items.map(([v,label])=>label+' '+v).join(' · ')+' 可用。查看更新后可选择下载或切换核心。'
+ releaseNotice.showModal()
+}
+function releaseBlocked(){
+ return dirty||busy||syncWorking||webChecking||webPending||$('checkRelease').disabled||document.querySelector('dialog[open]')||!$('inviteBox').hidden||$('pairToken').value||document.activeElement.matches('input,textarea,select')
+}
+function scheduleRelease(){
+ clearTimeout(releaseTimer)
+ if(!suspended()&&!new URLSearchParams(location.search).has('builtin')){
+  releaseTimer=setTimeout(autoRelease,Math.max(1800,releaseDue-Date.now()))
+ }
+}
+async function autoRelease(){
+ if(suspended()||releaseBusy)return
+ if(releaseBlocked()){releaseDue=Date.now()+30000;scheduleRelease();return}
+ const serial=releaseSerial
+ releaseBusy=true
+ releaseDue=Date.now()+15*60*1000
+ try{
+  const status=await fetch('/api/sync',{signal:AbortSignal.timeout(5000)})
+  if(!status.ok)return
+  const device=await status.json()
+  if(!device.Enabled||device.Pending||serial!==releaseSerial||suspended())return
+  const resp=await releaseRequest(false,AbortSignal.timeout(30000))
+  if(!resp.ok)return
+  const d=await resp.json()
+  if(serial!==releaseSerial)return
+  if(suspended()||releaseBlocked()){releaseDue=Date.now()+30000;return}
+  releaseDue=Date.now()+releaseInterval
+  offerRelease(d)
+ }catch{}finally{releaseBusy=false;scheduleRelease()}
+}
+$('skipVersion').onclick=()=>{noticeVersions.forEach(skipVersion);releaseNotice.close()}
+$('laterVersion').onclick=()=>releaseNotice.close()
+$('reviewVersion').onclick=()=>{
+ releaseNotice.close()
+ phoneNavigate('devices')
+ $('updates').hidden=false
+ showRelease(noticeInfo)
+ $('updates').scrollIntoView({block:'center'})
+}
+function showRelease(d){
+ const get=$('getRelease'),open=$('openRelease'),status=$('releaseStatus')
+ open.hidden=true
+ status.textContent='应用 · '+d.local+' · '+d.status+'\n转发核心 · '+d.core+(d.newCore?' → '+d.newCore:'')+'  ·  策略 v'+d.rules+(d.last?'\n'+d.last:'')+'\n'+d.nodes
+ $('upgradeCore').hidden=!d.newCore
+ $('rollbackCore').hidden=!d.rollback
+ $('rollbackRules').hidden=!d.ruleRollback
+ get.hidden=!d.available
+ if(d.file){
+  open.hidden=false
+  open.href=/^\?(android|app)/.test(location.search)?'portrelay://install':'/api/package'
+  open.textContent=location.search.includes('android')?'打开系统安装器':'保存安装包 · '+d.file
+ }
+}
 async function checkRelease(download){
+ releaseSerial++
+ releaseDue=Date.now()+releaseInterval
+ scheduleRelease()
  const check=$('checkRelease'),get=$('getRelease'),open=$('openRelease'),status=$('releaseStatus')
  check.disabled=true;get.hidden=open.hidden=true
  status.textContent=download?'正在下载并校验安装包…':'正在检查本机和节点版本…'
  try{
-  const r=await fetch('/api/sync',{method:'POST',headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:download?'getUpdate':'checkUpdate'})})
+  const r=await releaseRequest(download)
   if(!r.ok)throw Error(await r.text())
   const d=await r.json()
-  status.textContent='应用 · '+d.local+' · '+d.status+'\n转发核心 · '+d.core+(d.newCore?' → '+d.newCore:'')+'  ·  策略 v'+d.rules+(d.last?'\n'+d.last:'')+'\n'+d.nodes
-  $('upgradeCore').hidden=!d.newCore
-  $('rollbackCore').hidden=!d.rollback
-  $('rollbackRules').hidden=!d.ruleRollback
-  get.hidden=!d.available
-  if(d.file){
-   open.hidden=false
-   open.href=/^\?(android|app)/.test(location.search)?'portrelay://install':'/api/package'
-   open.textContent=location.search.includes('android')?'打开系统安装器':'保存安装包 · '+d.file
-  }
+  showRelease(d)
  }catch(e){status.textContent=e.message}finally{check.disabled=false}
 }
 $('checkRelease').onclick=()=>checkRelease(false)
@@ -981,6 +1058,9 @@ async function refreshWeb(manual=false,reset=false){
 }
 $('checkWeb').onclick=()=>refreshWeb(true)
 $('resetWeb').onclick=()=>refreshWeb(true,true)
+window.addEventListener('pageshow',scheduleRelease)
+window.addEventListener('pagehide',()=>clearTimeout(releaseTimer))
+document.addEventListener('visibilitychange',scheduleRelease)
 window.addEventListener('pageshow',()=>refreshWeb())
 document.addEventListener('visibilitychange',()=>refreshWeb())
 window.addEventListener('hashchange',applyWebUpdate)
@@ -1035,7 +1115,8 @@ document.addEventListener('click',e=>{
 })
 $('phoneBack').onclick=()=>phoneNavigate('utilities')
 window.portRelayBack=()=>{
- if($('drawer').open)closePanel()
+ if(releaseNotice.open)releaseNotice.close()
+ else if($('drawer').open)closePanel()
  else if(view==='flows'&&selectedID){selectedID='';drawFlows(true)}
  else if(Object.hasOwn(phoneMore,view))phoneNavigate('utilities')
  else if(view!=='all')phoneNavigate('all')

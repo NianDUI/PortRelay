@@ -450,3 +450,9 @@ body:not([data-view=all]) #relayPower{display:none}
 #deviceError{color:var(--fault)}
 .deviceBadges{display:flex;gap:6px}
 #deviceForm button[hidden]{display:none}
+#releaseNotice{inset:0;margin:auto;width:min(425px,92vw);height:fit-content;max-height:90dvh;overflow:auto;gap:12px;border-radius:22px;padding:22px;background:var(--sheet);color:var(--fg);box-shadow:0 16px 64px #0003}
+#releaseNotice h3,#releaseNotice p{margin:0;overflow-wrap:anywhere}
+#releaseNotice p{line-height:1.6;white-space:pre-line;color:var(--secondary)}
+#releaseNotice .tools{display:flex;flex-wrap:wrap;justify-content:flex-end;margin-top:6px}
+#releaseNotice button{font-size:13px;padding:9px 12px}
+#skipVersion{margin-right:auto}
