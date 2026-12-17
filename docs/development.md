@@ -37,6 +37,23 @@ Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运�
 
 - 在 Mac 构建完发行包后运行 python3 scripts/test-handoff.py。测试使用临时目录、隔离证书和本地回显服务，覆盖启动失败回滚、两代进程长连接及手动回退。
 
+## GitHub Releases
+
+使用带注释的应用版本标签，注释会写入「本次更新」。轻量标签省略这一段。先在 macOS ARM64 构建机上安装 Go、GitHub CLI 并执行 `gh auth login`。完整构建还需各平台构建工具、正式 Android 密钥与发布签名密钥。
+
+```sh
+# 以应用版本 1.1.13 为例。发布前同步应用版本与构建号。
+./scripts/release.sh v1.1.13 --no-build --dry-run
+git tag -a v1.1.13 -m "更新说明"
+git push origin refs/tags/v1.1.13
+./scripts/release.sh v1.1.13 --no-build
+```
+
+- 默认从当前提交导出源码并在临时目录完整构建。已有正式签名产物时用 `--no-build` 复用 `dist/`，确保 GitHub 与应用内通道的文件一致。
+- `--dry-run` 仅在本地校验并预览，无需预先创建标签。正式发布要求工作区干净，GitHub 和本地标签一致且指向当前提交。
+- 脚本先创建草稿，上传各平台安装包、独立核心、签名清单和 `SHA256SUMS`，核对所有远端摘要后公开为最新版。失败后用相同命令加 `--resume` 续传草稿。已公开版本不能覆盖。
+- 应用和独立核心版本分别校验。此脚本不会更新自建节点或应用内通道。
+
 ## 发布维护
 
 发布脚本优先使用第一个参数指定的主机，其次读取环境变量 `PORTRELAY_PUBLISH_HOST` 或本机 `scripts/publish-host` 文件中的单行主机名。

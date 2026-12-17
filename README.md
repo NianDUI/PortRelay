@@ -4,7 +4,7 @@
 
 支持 macOS、Windows 和 Android 客户端，可在 Linux 上自建中转节点。
 
-[安装客户端](docs/installation.md) · [使用指南](docs/guide.md) · [部署中转](docs/deployment.md) · [MIT 许可](LICENSE)
+[下载最新版本](https://github.com/NianDUI/PortRelay/releases/latest) · [安装客户端](docs/installation.md) · [使用指南](docs/guide.md) · [部署中转](docs/deployment.md) · [MIT 许可](LICENSE)
 
 ## 看清每条连接走哪条路
 

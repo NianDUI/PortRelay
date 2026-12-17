@@ -23,7 +23,7 @@ func check(e error) {
 }
 func main() {
 	if len(os.Args) != 2 {
-		log.Fatal("init | sign | web | core | verify")
+		log.Fatal("init | sign | web | core | verify | verify-github")
 	}
 	home, e := os.UserHomeDir()
 	check(e)
@@ -105,9 +105,9 @@ func main() {
 		raw, e := json.Marshal(release.Envelope{Payload: b, Signature: ed25519.Sign(k, b)})
 		check(e)
 		check(os.WriteFile(file, raw, 0644))
-	case "verify":
+	case "verify", "verify-github":
 	default:
-		log.Fatal("init | sign | web | core | verify")
+		log.Fatal("init | sign | web | core | verify | verify-github")
 	}
 	raw, e := os.ReadFile(file)
 	check(e)
@@ -126,6 +126,13 @@ func main() {
 		if a != m.Cores[p] {
 			log.Fatal("核心校验失败 ", p)
 		}
+	}
+	if os.Args[1] == "verify-github" {
+		if m.Version != release.Version || m.Build != release.Build || m.CoreVersion != release.CoreVersion || m.CoreBuild != release.CoreBuild {
+			log.Fatal("签名清单与当前源码的应用或核心版本不一致")
+		}
+		fmt.Println(m.Version, m.Build, m.CoreVersion, m.CoreBuild)
+		return
 	}
 	fmt.Println("已验证应用", m.Version, "核心", m.CoreVersion, len(m.Cores), "个平台")
 }
