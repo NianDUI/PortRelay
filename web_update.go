@@ -78,7 +78,13 @@ func (a *syncAgent) webUpdate(ctx context.Context, reset bool) (map[string]strin
 	if e != nil {
 		return nil, e
 	}
-	if e = useRules(a.dir, r.Manifest, false); e != nil {
+	if e = useRules(a.dir, r.Manifest, false); e == release.ErrOlderBuild {
+		source := "内置页面"
+		if !bytes.Equal(current, page) {
+			source = "在线页面"
+		}
+		return map[string]string{"rules": fmt.Sprint(runningRules.Load().Version), "source": source, "version": fmt.Sprintf("%x", sha256.Sum256(current))[:10]}, nil
+	} else if e != nil {
 		return nil, e
 	}
 	next, ver, e := decodeWeb(r.Manifest)

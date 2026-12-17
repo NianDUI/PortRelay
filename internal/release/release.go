@@ -11,11 +11,11 @@ import (
 	"runtime"
 )
 
-const Version = "1.1.12"
-const Build = 17
+const Version = "1.1.13"
+const Build = 18
 const CoreAPI = 1
-const CoreBuild = 17
-const CoreVersion = "1.1.12"
+const CoreBuild = 18
+const CoreVersion = "1.1.13"
 
 var CoreFiles = map[string]string{"darwin-arm64": "core-darwin-arm64", "windows-amd64": "core-windows-amd64.exe", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}
 
@@ -45,10 +45,12 @@ type Manifest struct {
 }
 type Envelope struct{ Payload, Signature []byte }
 
+var ErrOlderBuild = fmt.Errorf("本机版本高于发布版本")
+
 func Verify(raw []byte) (Manifest, error) {
 	var e Envelope
 	var m Manifest
-	if json.Unmarshal(raw, &e) != nil || len(Public) != 32 || !ed25519.Verify(Public, e.Payload, e.Signature) || json.Unmarshal(e.Payload, &m) != nil || m.Build < Build || m.Version == "" || len(m.Files) == 0 {
+	if json.Unmarshal(raw, &e) != nil || len(Public) != 32 || !ed25519.Verify(Public, e.Payload, e.Signature) || json.Unmarshal(e.Payload, &m) != nil || m.Build < 1 || m.Version == "" || len(m.Files) == 0 {
 		return Manifest{}, fmt.Errorf("发布签名或版本无效")
 	}
 	for k, a := range m.Files {
@@ -60,6 +62,9 @@ func Verify(raw []byte) (Manifest, error) {
 		if CoreFiles[k] == "" || a.Size <= 0 || a.Size > 128<<20 || len(a.Hash) != 64 {
 			return Manifest{}, fmt.Errorf("核心信息无效")
 		}
+	}
+	if m.Build < Build {
+		return Manifest{}, ErrOlderBuild
 	}
 	return m, nil
 }

@@ -24,8 +24,8 @@ func TestSignedWebCache(t *testing.T) {
 	html := []byte("<!doctype html><title>new</title>")
 	gz.Write(html)
 	gz.Close()
-	sign := func(api int) []byte {
-		b, _ := json.Marshal(release.Manifest{Version: release.Version, Build: release.Build, WebAPI: api, WebVersion: 9, Web: buf.Bytes(), Files: map[string]release.Artifact{"android-arm64": {Size: 8, Hash: string(bytes.Repeat([]byte("0"), 64))}}})
+	sign := func(api, build int) []byte {
+		b, _ := json.Marshal(release.Manifest{Version: release.Version, Build: build, WebAPI: api, WebVersion: 9, Web: buf.Bytes(), Files: map[string]release.Artifact{"android-arm64": {Size: 8, Hash: string(bytes.Repeat([]byte("0"), 64))}}})
 		raw, _ := json.Marshal(release.Envelope{Payload: b, Signature: ed25519.Sign(key, b)})
 		return raw
 	}
@@ -40,10 +40,19 @@ func TestSignedWebCache(t *testing.T) {
 			t.Fatal("unexpected WebView content")
 		}
 	}
-	good := sign(release.WebAPI)
+	older := sign(release.WebAPI, release.Build-1)
+	test(older, false, page)
+	if _, err := release.Verify(older); err != release.ErrOlderBuild {
+		t.Fatal("old release not identified")
+	}
+	older[len(older)-6] ^= 1
+	if _, err := release.Verify(older); err == nil || err == release.ErrOlderBuild {
+		t.Fatal("bad signature treated as older release")
+	}
+	good := sign(release.WebAPI, release.Build)
 	test(good, false, html)
 	test(good, true, page)
-	test(sign(release.WebAPI+1), false, page)
+	test(sign(release.WebAPI+1, release.Build), false, page)
 	good[len(good)-6] ^= 1
 	test(good, false, page)
 }

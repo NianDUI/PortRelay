@@ -96,6 +96,10 @@ func (a *syncAgent) update(ctx context.Context, action string) (map[string]strin
 		return info, nil
 	}
 	m, e := release.Verify(primary.Manifest)
+	if e == release.ErrOlderBuild && action == "checkUpdate" {
+		info["status"] = e.Error()
+		return info, nil
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -122,7 +126,9 @@ func (a *syncAgent) update(ctx context.Context, action string) (map[string]strin
 		info["status"] = "暂无对应平台安装包"
 		return info, nil
 	}
-	if m.Build == release.Build {
+	// A hot-swapped worker may already be current while the shell that
+	// launched it still needs the full desktop package.
+	if m.Build == release.Build && shell == m.Version {
 		info["status"] = "已是最新版本"
 		return info, nil
 	}

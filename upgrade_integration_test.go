@@ -153,7 +153,11 @@ func TestSignedUpgradeIntegration(t *testing.T) {
 	pid = wait(pid)
 	ping(a)
 	b := connect()
-	after := call("checkUpdate")["core"]
+	updated := call("checkUpdate")
+	after := updated["core"]
+	if before != after && updated["available"] != "yes" {
+		t.Fatal("core upgrade hid the older desktop shell")
+	}
 	if after == before || after == nil {
 		t.Fatal("not upgraded")
 	}

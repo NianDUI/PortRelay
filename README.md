@@ -76,7 +76,7 @@ openssl x509 -in "$HOME/Library/Application Support/PortRelay/keys/192.0.2.5.crt
 
 Linux amd64 中转端运行 `./portrelay-linux server.json`。各中转的端口范围需与客户端对应，路由名和服务端目标需逐台核对。未启用同步时，Web 只修改本机 client.json。客户端缺少证书时管理页会提示，仅可用直连。补齐证书后保存即可重新加载。
 
-macOS、Windows 桌面预览版和 Android 预览版支持按目标选择出口。管理页展示当前预计使用的网卡，已有连接可能仍使用之前的出口。其他平台使用系统路由。
+macOS、Windows 桌面版和 Android 版支持按目标选择出口。管理页展示当前预计使用的网卡，已有连接可能仍使用之前的出口。其他平台使用系统路由。
 
 ## 开发
 
@@ -107,7 +107,7 @@ macOS、Windows 桌面预览版和 Android 预览版支持按目标选择出口�
 
 Mac 版安装到 ~/Applications/PortRelay.app，运行配置、日志和密钥位于 ~/Library/Application Support/PortRelay/。全新安装使用空白模板，在「设备同步」中配对。部署脚本优先使用已安装的用户配置目录，也可通过 PORTRELAY_HOME 指定。更新前先退出正在运行的应用。状态栏的「Dock 图标」支持始终显示、仅窗口打开时显示、始终隐藏。
 
-### Android ARM64 网络预览
+### Android ARM64 网络选择
 
 在「全局策略」选择主直连网卡，在「中转节点 → 管理节点」为每个节点选择出口。自动模式优先匹配可用网络中最具体的目标路由，同等前缀优先默认网络。默认网络是 VPN 时，交由 Android 决定路由。系统路由模式不主动绑定。手动指定网卡时若网络断开或系统拒绝绑定，该次建连失败，不自动更换网卡。网络切换只影响新建连接。
 
@@ -115,18 +115,18 @@ Mac 版安装到 ~/Applications/PortRelay.app，运行配置、日志和密钥�
 
 构建需要 Android SDK 35、Build Tools 36.0.0、JDK 17 及 NDK 28.2.13676358。其他 NDK 安装位置可通过 `ANDROID_NDK_HOME` 指定。运行 `./scripts/build-android.sh dist/preview/PortRelay-android-arm64.apk` 生成本地签名预览包。预览与正式版共用应用标识和版本号，覆盖安装前请备份本机配置。旧的签名页面缓存可能覆盖内置界面，可在更新页恢复内置页面。
 
-### Windows x64 桌面预览
+### Windows x64 桌面版
 
-运行 `./scripts/build-windows.sh` 交叉编译桌面程序和独立核心，默认输出至 `dist/preview`，不覆盖已签名发布包。预览沿用 1.1.12 版本基线，未发布至更新通道。已有 1.1.12 安装包仍是原来的 Web 版。
+运行 `./scripts/build-windows.sh` 交叉编译桌面程序和独立核心，默认输出至 `dist/preview`，不覆盖已签名发布包。从 1.1.12 的 Web 版升级到 1.1.13 桌面版需要安装完整 ZIP。只切换核心不会安装托盘和窗口。
 
-解压预览 ZIP 后在 PowerShell 中运行 `./scripts/install-windows.ps1`。也可在已安装 Go 的 Windows 源码目录运行同一脚本。使用 `-NoStart` 可仅安装。升级前先从托盘退出。安装目录为 `%LOCALAPPDATA%\PortRelay`，配置和密钥留在本机。安装脚本保存已有程序和快捷方式的临时副本。默认启动时最多等待 40 秒确认桌面和核心就绪，失败会尝试恢复副本。
+解压 Windows ZIP 后在 PowerShell 中运行 `./scripts/install-windows.ps1`。也可在已安装 Go 的 Windows 源码目录运行同一脚本。使用 `-NoStart` 可仅安装。升级前先从托盘退出。安装目录为 `%LOCALAPPDATA%\PortRelay`，配置和密钥留在本机。安装脚本保存已有程序和快捷方式的临时副本。默认启动时最多等待 40 秒确认桌面和核心就绪，失败会尝试恢复副本。
 
 - 开始菜单和双击桌面程序打开管理窗口，关闭窗口会释放 WebView2，转发继续运行。缺少 WebView2 时使用默认浏览器。再次启动会通知已有实例打开窗口。
 - 左键托盘图标打开窗口。右键可切换转发和登录自启、断开连接、重启核心、打开配置目录或退出。登录自启使用 `--login` 静默进入托盘。退出会停止核心。日志位于安装目录的 `desktop.log`。桌面版需要用户桌面会话。托盘初始化超过 15 秒仍未就绪时，程序会停止本次启动并记录原因。无任务栏环境可使用命令行核心。
 - 主直连与节点网卡支持 `auto`、`system` 和 Windows 网卡名称。`auto` 根据当前系统路由为每次新连接查询目标出口并绑定，系统选中的虚拟网卡也可能被使用。`system` 不主动绑定。需要固定出口时请填写本机的网卡名称，例如 `Wi-Fi`。已有连接不迁移。
 - 独立核心通过 `go build .` 构建，Windows 桌面构建额外指定 `-tags desktop -ldflags '-H=windowsgui'`。桌面程序和核心更新文件不可互换。
-- 关闭现有客户端后，在 Windows 桌面运行 `./scripts/test-windows.ps1 -Package <预览包路径> -CheckWindow`。脚本在临时目录检查托盘就绪、静默启动、重复实例、自启开关、暂停与重启，并两次打开和关闭 WebView2 窗口。检查登录项时使用临时 APPDATA。省略 `-CheckWindow` 可跳过窗口测试。
-- `./scripts/test-native-windows.ps1 -Package <预览包路径>` 使用 Windows Shell 在临时目录创建快捷方式，并检查升级及启动失败后的文件恢复。仓库 Actions 中可手动运行 Windows validation。实际登录、托盘点击和切网仍需单独验收。
+- 关闭现有客户端后，在 Windows 桌面运行 `./scripts/test-windows.ps1 -Package <安装包路径> -CheckWindow`。脚本在临时目录检查托盘就绪、静默启动、重复实例、自启开关、暂停与重启，并两次打开和关闭 WebView2 窗口。检查登录项时使用临时 APPDATA。省略 `-CheckWindow` 可跳过窗口测试。
+- `./scripts/test-native-windows.ps1 -Package <安装包路径>` 使用 Windows Shell 在临时目录创建快捷方式，并检查升级及启动失败后的文件恢复。仓库 Actions 中可手动运行 Windows validation。实际登录、托盘点击和切网仍需单独验收。
 
 
 ## 直连与维护
@@ -143,7 +143,7 @@ Dock 显示方式在菜单栏的「Dock 图标」中设置。App 和 Web 页面�
 
 「检测节点」对托管节点建立临时 TLS 连接并验证数据端口，耗时包括握手和端口分配。外部 TCP 节点检测连接耗时。节点摘要依次显示检测时间、耗时、最近测速带宽。悬停或展开可分别查看检测和测速时间。实时带宽栏显示当前上下行和负载。启动和保存配置时也会检测节点。空闲时允许没有业务端口。
 
-#### 外部 TCP 测速（开发版）
+#### 外部 TCP 测速（1.1.13 起）
 
 - TCP 握手只反映入口建连。业务峰值来自真实转发，取近 6 小时内连续 5 秒的最大平均速率（上下行取较大者），重启清空。没有主动测速或手填上限时，摘要以「观测」标记此值。它只能说明曾达到的速率。
 - 仅当固定端口透明转发到受信任的 HTTPS 下载服务时，才在本机配置目录的 `speed-helper.json` 增加以下字段，保留原有设置。键应与节点地址及端口完全一致，IPv6 地址需加方括号。此文件不参与设备同步。
