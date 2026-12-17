@@ -209,7 +209,15 @@ func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 			}
 			idle = 0
 		case now := <-minute.C:
+			id := networkID()
 			m.Lock()
+			if ctx.Err() == nil && m.network != "" {
+				m.switchNetwork(id)
+				if ctx.Err() == nil && m.cfg.TopologyMinutes >= 0 && now.After(m.nextQuality) && !m.probing && len(m.testing) == 0 {
+					m.checkLocked()
+					m.nextQuality = now.Add(max(5*time.Minute, topologyInterval(m.cfg.TopologyMinutes)))
+				}
+			}
 			if ctx.Err() == nil {
 				m.autoMeasure(now.Unix())
 				m.autoTopology(ctx, now)

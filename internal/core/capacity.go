@@ -22,6 +22,7 @@ type measurement struct {
 	At       int64   `json:"at"`
 }
 type capacity struct {
+	probe      diagnostic
 	transports map[string]transportSample
 	sync.Mutex
 	totalUp, totalDown         int64
@@ -106,6 +107,15 @@ func (p *pool) usage(now int64) utilization {
 			}
 		}
 	}
+	if t.Mode != "off" {
+		if now-b.qualityAt < 600 && (p.Mbps == 0 || b.failRate > .4) {
+			u.Penalty = max(u.Penalty, b.failRate)
+		}
+		if b.probe.Sent > 0 && now-b.probe.At < 600 {
+			loss := 1 - float64(b.probe.Received)/float64(b.probe.Sent)
+			u.Penalty = max(u.Penalty, loss*.5)
+		}
+	}
 	u.Threshold = float64(t.Fallback)
 	if u.Limit > 0 {
 		u.Threshold = u.Limit * 125 * float64(t.LargePct) / 100
@@ -166,6 +176,10 @@ func (m *manager) loadMeters() {
 		return
 	}
 	m.meters = map[string]*capacity{}
+	if len(m.qualityLog) > 0 {
+		m.restoreQuality()
+		return
+	}
 	data, _ := os.ReadFile(filepath.Join(filepath.Dir(m.path), "bandwidth.json"))
 	samples := map[string]measurement{}
 	if json.Unmarshal(data, &samples) == nil {
@@ -241,6 +255,7 @@ func (m *manager) startMeasurements(nodes []*pool, mode string) {
 				p.meter.updateMeasurement(sample.Mbps, time.Now().Unix())
 				p.meter.sample.Method, p.meter.sample.FirstMS = sample.Method, sample.FirstMS
 				p.meter.Unlock()
+				m.noteQuality(p, nil)
 				m.saveMeters()
 			}
 			m.Unlock()

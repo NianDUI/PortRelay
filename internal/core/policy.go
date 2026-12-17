@@ -362,6 +362,9 @@ func (r *routeState) choose(n int64) ([]*pool, bool) {
 			if preference == "bandwidth" {
 				return x.available() > y.available()
 			}
+			if preference == "stable" && r.Policy.Mode != "off" {
+				return stability(x) < stability(y)
+			}
 			return false
 		})
 		if !large || preference != "bandwidth" || (pin != "" && pin != "auto") {

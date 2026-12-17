@@ -11,10 +11,23 @@
  </section>
  <section><h2>网络诊断</h2><button id="toolProbe">检测节点</button><button id="toolSpeed">测试下载带宽</button><p>延迟检查验证 TLS 控制和数据端口。测速逐台下载测试数据，每台最多 8 MiB，结果有效期 24 小时。</p><div id="toolRates"></div><p id="helper" style="overflow-wrap:anywhere"></p></section>
  <section><h2>配置与备份</h2><button data-edit="global">全局策略</button><button data-edit="nodes">管理节点</button><button id="export">导出配置</button><button id="import">导入配置</button><input id="file" type="file" accept=".json" hidden><p>仅导出客户端 JSON，不包含证书、私钥或连接记录。</p></section>
+ <section><h2>虚拟局域网</h2>
+ <p>通过 WireGuard 连接指定设备。仅本机配置，私钥不参与同步。每条共享规则仅允许指定公钥对应的设备访问本机服务。</p>
+ <button id="lanOpen">配置设备与共享端口</button><p id="lanStatus" role="status"></p>
+ <div id="lanEditor" hidden>
+ <label>本机公钥<input id="lanKey" readonly></label>
+ <div class="grid"><label>虚拟 IPv4<input id="lanIP" placeholder="10.91.1.1"></label><label>本机 UDP 端口<input type="number" id="lanPort" min="1" max="65535"></label></div>
+ <h3>可信设备</h3><div id="lanPeers"></div><button id="addPeer">添加设备</button>
+ <h3>端口规则</h3><p>共享时将本机服务发布至虚拟端口。访问时在本机 127.0.0.1 监听，连接对端虚拟端口。</p>
+ <div id="lanPorts"></div><button id="addPort">添加规则</button>
+ <label class="toggle"><input type="checkbox" id="lanEnabled">启用虚拟局域网</label>
+ <button class="primary" id="lanSave">保存并应用</button></div></section>
  <section><h2>核心管理</h2><button id="toolRestart">重启核心</button><button id="toolDisconnect">断开全部</button><p id="toolInfo"></p></section>
 </div>
 <div id="topology" hidden>
  <div class="row meshControls"><select id="meshRoute" aria-label="映射"></select><select id="meshSort" aria-label="路径排序"><option value="host">按入口分组</option><option value="delay">耗时从低到高</option><option value="speed">带宽从高到低</option></select><button id="meshTest" class="primary">检测路径</button></div>
+ <div class="netFoot"><button id="runDiagnostic">一键诊断</button><button id="copyDiagnostic" disabled>复制报告</button><span id="diagnosticStatus" role="status"></span></div>
+ <div id="diagnosticResults"></div>
  <p id="meshNotice" role="status"></p><div id="meshPaths"></div>
  <p>路径检测仅连接已配置目标。每条节点间链路最多下载 512 KiB 测试数据。耗时包含建连，节点间带宽不代表目标端的可用带宽。外部 TCP 不参加互联。</p>
 </div>

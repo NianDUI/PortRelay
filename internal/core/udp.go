@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -147,17 +149,21 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 	}
 	r.distribute(eligible, r.Policy.large(n) || spill)
 	f.setDecision(r.Policy.large(n) || spill, spill)
+	if r.UDPBalance && len(eligible) > 1 && r.Policy.preferredHost(n) == "auto" {
+		r.balanceUDP(eligible)
+	}
 	for idx, p := range eligible {
 		var exits []candidate
 		if r.Policy.Mesh == "adaptive" && p.Control != 0 && len(p.pin) > 0 {
 			exits = r.meshQuery(p.Host, r.Policy.large(n) || spill).Exits
 		}
-		for hop := -1; hop < len(exits); hop++ {
+		options := r.udpOptions(p.Host, exits)
+		for hop, exit := range options {
 			var q *meshRequest
 			via := ""
-			if hop >= 0 {
-				q = &meshRequest{Route: r.key(), entryPin: p.pin, Exits: []candidate{exits[hop]}}
-				via = " → " + exits[hop].Host
+			if exit.Host != "" {
+				q = &meshRequest{Route: r.key(), entryPin: p.pin, Exits: []candidate{exit}}
+				via = " → " + exit.Host
 			}
 			if s.ctx.Err() != nil {
 				return
@@ -166,7 +172,17 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 			var conn net.Conn
 			var err error
 			transport := "TCP/TLS"
-			if r.Transport == "auto" && p.preferQUIC() {
+			if r.Datagram && q == nil && p.nativeReady() {
+				conn, err = p.native(s.ctx, r.key())
+				trace(s.ctx, "QUIC DATAGRAM "+p.endpoint(), start, err)
+				if s.ctx.Err() == nil {
+					p.meter.observeTransport("DATAGRAM", start, err == nil)
+				}
+				if err == nil {
+					transport = "QUIC DATAGRAM"
+				}
+			}
+			if conn == nil && r.Transport == "auto" && p.preferQUIC() {
 				conn, err = p.openTunnel(s.ctx, r.key(), true, true, q)
 				if err == nil {
 					transport = "QUIC"
@@ -182,17 +198,23 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 				}
 				return
 			}
-			r.stats.health(p.Host, err == nil)
+			if err == nil || q == nil {
+				r.stats.health(p.Host, err == nil)
+			}
 			if err != nil {
+				r.recordUDP(p.Host, exit.Host, false)
 				continue
 			}
-			path := udpPath{&packetStream{conn}, "中转 " + conn.RemoteAddr().String() + via, transport, p}
+			path := udpPath{packetChannel(conn), "中转 " + conn.RemoteAddr().String() + via, transport, p}
 			wait := time.Duration(0)
-			if r.Policy.Mesh == "adaptive" && (hop+1 < len(exits) || idx+1 < len(eligible)) {
+			if r.Policy.Mesh == "adaptive" && (hop+1 < len(options) || idx+1 < len(eligible)) {
 				wait = limit
 			}
 			var retry bool
 			pending, retry = s.exchange(socket, path, idle, wait, pending)
+			if retry {
+				r.recordUDP(p.Host, exit.Host, false)
+			}
 			if !retry {
 				return
 			}
@@ -264,6 +286,10 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 			}
 			if !responded.Swap(true) {
 				meter.observeTransport("UDP", began, true)
+				if path.node != nil {
+					_, via, _ := strings.Cut(path.label, " → ")
+					r.recordUDP(path.node.Host, via, true)
+				}
 			}
 			path.SetReadDeadline(time.Now().Add(idle))
 			if _, err = socket.WriteToUDPAddrPort(b[:n], s.peer); err != nil {
@@ -330,4 +356,41 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 		r.stats.add(sec, n, true)
 		pending = nil
 	}
+}
+
+// Keep observations scoped to the mapping and network. A failed exit is
+// independent of an otherwise healthy entry. Retry the short path after 30s.
+func (r *routeState) recordUDP(entry, via string, ok bool) {
+	r.udpHistory.Store([2]string{entry, via}, transportSample{At: time.Now().Unix(), OK: ok})
+}
+func (r *routeState) udpOptions(entry string, exits []candidate) []candidate {
+	options := append([]candidate{{}}, exits...)
+	now := time.Now().Unix()
+	weights := map[string]int{}
+	for _, e := range options {
+		v, ok := r.udpHistory.Load([2]string{entry, e.Host})
+		if !ok {
+			continue
+		}
+		s := v.(transportSample)
+		if !s.OK && now-s.At < 30 {
+			weights[e.Host] = 2
+		} else if s.OK && now-s.At < 300 && e.Host != "" {
+			weights[e.Host] = -1
+		}
+	}
+	if weights[""] == 0 {
+		weights[""] = -2
+	}
+	sort.SliceStable(options, func(i, j int) bool { return weights[options[i].Host] < weights[options[j].Host] })
+	return options
+}
+func (p *pool) nativeReady() bool {
+	if p.meter == nil {
+		return true
+	}
+	p.meter.Lock()
+	defer p.meter.Unlock()
+	v := p.meter.transports["DATAGRAM"]
+	return v.OK || time.Now().Unix()-v.At >= 30
 }

@@ -29,6 +29,8 @@ const speedRoute = "\x00portrelay-speed-v1"
 const speedLimit = 8 << 20
 
 type route struct {
+	Datagram      bool   `json:"datagram,omitempty"`
+	UDPBalance    bool   `json:"udpBalance,omitempty"`
 	Protocol      string `json:"protocol,omitempty"`
 	Transport     string `json:"transport,omitempty"`
 	UDPIdle       string `json:"udpIdle,omitempty"`
@@ -161,6 +163,9 @@ func parseConfig(data []byte) (config, error) {
 		}
 		if r.Transport != "" && (c.Mode != "client" || (r.Transport != "auto" && r.Transport != "tls")) {
 			return c, fmt.Errorf("%s: transport 仅支持客户端 auto 或 tls", r.Name)
+		}
+		if (r.Datagram || r.UDPBalance) && (c.Mode != "client" || !r.udp()) {
+			return c, fmt.Errorf("UDP 调度仅适用于客户端 UDP 映射")
 		}
 		if r.UDPIdle != "" {
 			d, e := time.ParseDuration(r.UDPIdle)
@@ -319,6 +324,8 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 }
 
 type routeState struct {
+	udpHistory sync.Map
+	udpCursor  atomic.Uint64
 	route
 	directState atomic.Pointer[directHealth]
 	penalty     time.Duration

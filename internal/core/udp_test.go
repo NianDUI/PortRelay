@@ -517,3 +517,20 @@ func TestTransportChoiceAndReuse(t *testing.T) {
 		t.Fatal("expected healthy QUIC")
 	}
 }
+
+func TestNativeDatagrams(t *testing.T) {
+	dir := testKeys(t)
+	node := testRelay(t, dir, dualEcho(t), true)
+	m, addr := testManager(t, dir, route{Name: "echo", Protocol: "udp", Datagram: true}, node)
+	c := testConn(t, "udp", addr)
+	for _, b := range [][]byte{[]byte("native"), {}, bytes.Repeat([]byte("A"), 4000), []byte("again")} {
+		assertPacket(t, c, b)
+	}
+	m.Lock()
+	defer m.Unlock()
+	for _, f := range m.flows {
+		if v := f.view(false, false); v.Transport != "QUIC DATAGRAM" {
+			t.Fatal(v.Transport)
+		}
+	}
+}

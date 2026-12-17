@@ -16,6 +16,7 @@ final class NetworkMonitor implements Closeable {
     private final HandlerThread thread = new HandlerThread("PortRelayNetworks");
     private final Handler handler;
     private boolean watching, watchingDefault;
+    private String lastSnapshot;
     private volatile boolean closed;
     private final Runnable refresh = this::writeSnapshot;
     private final ConnectivityManager.NetworkCallback all = new Watch();
@@ -24,7 +25,7 @@ final class NetworkMonitor implements Closeable {
     private final class Watch extends ConnectivityManager.NetworkCallback {
         private void schedule() {
             handler.removeCallbacks(refresh);
-            handler.postDelayed(refresh, 100);
+            handler.postDelayed(refresh, 450);
         }
         public void onAvailable(Network n) { schedule(); }
         public void onLost(Network n) { schedule(); }
@@ -84,9 +85,12 @@ final class NetworkMonitor implements Closeable {
                     .put("Validated",cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
                     .put("Handle",n.getNetworkHandle()).put("Routes",routes));
             }
+            String snapshot = networks.toString();
+            if (snapshot.equals(lastSnapshot) && file.getBaseFile().exists()) return;
             out = file.startWrite();
-            out.write(networks.toString().getBytes(StandardCharsets.UTF_8));
+            out.write(snapshot.getBytes(StandardCharsets.UTF_8));
             file.finishWrite(out);
+            lastSnapshot = snapshot;
         } catch (Exception e) {
             if (out != null) file.failWrite(out);
             file.delete();

@@ -31,6 +31,11 @@ type mapping struct {
 var errRestart = errors.New("restart requested")
 
 type manager struct {
+	lan               localLAN
+	network           string
+	qualityLog        networkLog
+	diagnosing        bool
+	nextQuality       time.Time
 	probing           bool
 	nextProbe         time.Time
 	probeCursor       int
@@ -123,6 +128,8 @@ func (m *manager) reset() error {
 		return err
 	}
 	m.disconnect()
+	m.stopLAN()
+	m.startLAN()
 	m.sessions, m.disconnect = context.WithCancel(m.ctx)
 	log.Print("已断开所有业务连接，等待新连接")
 	return nil
@@ -321,6 +328,11 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 	}
 	m.pools, m.cert = pools, cert
 	m.cfg, m.entries, m.warning, m.base = c, next, warning, base
+	if paused {
+		m.stopLAN()
+	} else {
+		m.startLAN()
+	}
 	if warning != "" {
 		log.Print(warning)
 	}
@@ -397,12 +409,20 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(90 * time.Second))
 		m.agent.api(w, r)
-	case r.URL.Path == "/api/topology" && r.Method == "POST":
+	case (r.URL.Path == "/api/topology" || r.URL.Path == "/api/diagnose" || r.URL.Path == "/api/lan") && r.Method == "POST":
 		if r.Header.Get("Origin") != "http://"+host || r.Header.Get("X-PortRelay") != "save" || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "来源无效", 403)
 			return
 		}
-		m.topology(w, r)
+		if r.URL.Path == "/api/lan" {
+			m.lanAPI(w, r)
+			return
+		}
+		if r.URL.Path == "/api/diagnose" {
+			m.diagnose(w, r)
+		} else {
+			m.topology(w, r)
+		}
 	case r.URL.Path == "/api/connections" && r.Method == "GET":
 		m.listFlows(w, r.URL.Query().Get("history") == "1")
 	case (r.URL.Path == "/api/runtime" || r.URL.Path == "/api/speed" || r.URL.Path == "/api/clear" || r.URL.Path == "/api/close" || r.URL.Path == "/api/check" || r.URL.Path == "/api/config" || r.URL.Path == "/api/disconnect" || r.URL.Path == "/api/restart") && r.Method == "POST":
@@ -506,6 +526,8 @@ func runClient(ctx context.Context, path string, c config) error {
 	if err := m.readPause(); err != nil {
 		return err
 	}
+	m.loadQuality()
+	m.loadLAN()
 	m.login = startupItem(path)
 	m.autoStart = m.login.installed()
 	loadRules(filepath.Dir(path))
@@ -517,6 +539,7 @@ func runClient(ctx context.Context, path string, c config) error {
 		m.Lock()
 		defer m.Unlock()
 		m.cancel()
+		m.stopLAN()
 		for _, e := range m.entries {
 			if e.packets != nil {
 				e.packets.Close()
@@ -528,6 +551,7 @@ func runClient(ctx context.Context, path string, c config) error {
 	}()
 	stopEntries := func() {
 		m.Lock()
+		m.stopLAN()
 		m.cancel()
 		for addr, v := range m.entries {
 			if v.packets != nil {
@@ -630,6 +654,7 @@ func (m *manager) checkLocked() {
 			if ctx.Err() == nil {
 				m.checks[p.Host] = ob
 				p.meter.quality(ob)
+				m.noteQuality(p, &ob)
 			}
 		}()
 	}

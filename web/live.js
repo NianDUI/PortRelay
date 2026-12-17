@@ -699,15 +699,15 @@ function meshDetail(p,s,r){
    chip(p.status,p.bad?'bad':latency?'good':'')+(p.count?chip(p.count+' 个连接','blue'):'')+
    details.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>'+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
  }
- const health=['TCP','UDP','QUIC'].map(name=>{
+ const health=['TCP','UDP','QUIC','DATAGRAM'].map(name=>{
   const sample=p.transports?.[name]
   const recent=sample&&Date.now()/1000-sample.at<300
   return chip(name+' '+(!sample?'未观测':!recent?'已过期':sample.ok?(name==='UDP'?'已回包':'可用'):'失败'),recent?(sample.ok?'good':'bad'):'')
  }).join('')
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%':p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
- hop('入口',p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
- (p.via?hop('出口',p.via+(x.peerPort?' · '+x.peerPort:''),'节点间 '+(p.speed?mb(p.speed):'带宽未知')):'')+
+ hop('入口'+(p.protocols?.length?' · '+p.protocols.join('、'):''),p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
+ (p.via?hop('出口 · TCP/TLS',p.via+(x.peerPort?' · '+x.peerPort:''),'节点间 '+(p.speed?mb(p.speed):'带宽未知')):'')+
  hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
  health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
@@ -732,7 +732,7 @@ function drawMesh(s){
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
- const signature=JSON.stringify([readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ const signature=JSON.stringify([readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
  const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
  const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
@@ -766,7 +766,7 @@ function drawMesh(s){
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
   return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',p.speed?mb(p.speed):'—')+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
- patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
+ patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
  '<p class="netHint">实时流量按映射统计，聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
@@ -1149,3 +1149,70 @@ if(new URLSearchParams(location.search).has('android')){
  const theme=new URLSearchParams(location.search).get('theme')
  if(theme)window.portRelayTheme(theme==='dark')
 }
+
+function diagnosticText(d){
+ if(!d)return '暂无诊断'
+ return [d.TCP,d.Sent?'QUIC DATAGRAM · 往返丢包 '+Math.round(100*(1-d.Received/d.Sent))+'%（收到 '+d.Received+'/'+d.Sent+'）'+(d.Received?' · RTT '+meshMS(d.RTT):''):d.Datagram,clock(d.At*1000)].filter(Boolean).join(' · ')
+}
+function qualitySummary(p,t,s,r){
+ if(!p)return ''
+ const reason=t.policy?.direct==='only'?'仅直连':[(t.policy?.direct==='prefer'?'直连失败后':'中转'),t.spill?'繁忙分流':t.preference==='bandwidth'?'剩余带宽优先':'低延迟和稳定性优先',t.preferredHost&&t.preferredHost!=='auto'?'指定 '+t.preferredHost:'自动'].join(' · ')
+ const order=t.policy?.direct==='only'?'':(t.candidates||[]).join(' › ')
+ const history=s.mesh.history?.[p.host]||[], hour=Math.floor(Date.now()/3600000)
+ const bars=Array.from({length:24},(_,i)=>{
+  const k=hour-23+i,h=history.find(x=>x.Hour===k)
+  const rate=h?.Checks?Math.round(100*h.Success/h.Checks):null
+  const text=new Date(k*3600000).getHours()+' 时 · '+(rate==null?'无检测':rate+'% 成功 · '+h.Checks+' 次'+(h.Success?' · '+meshMS(h.MS/h.Success):''))+(h?.Mbps?' · '+mb(h.Mbps):'')
+  return '<span title="'+esc(text)+'" aria-label="'+esc(text)+'" style="height:'+Math.max(7,rate||0)+'%;background:'+(rate==null?'currentColor':rate<70?'#dd7454':'#0caa89')+';opacity:'+(rate==null?.2:1)+'"></span>'
+ }).join('')
+ return '<div class="netFoot">新连接 · '+esc(reason)+' '+esc(order)+'</div><div class="netFoot">'+esc(p.host)+' · 近 24 小时检测成功率 · 灰色为无样本</div><div class="qualityBars">'+bars+'</div><div class="netFoot">'+esc(diagnosticText(s.mesh.diagnostics?.[p.host]))+'</div>'
+}
+let diagnosticReport=''
+$('runDiagnostic').onclick=async()=>{
+ const b=$('runDiagnostic'),status=$('diagnosticStatus')
+ b.disabled=true;$('copyDiagnostic').disabled=true;status.textContent='正在验证 TCP、TLS 和 QUIC 数据报…'
+ try{
+  const resp=await fetch('/api/diagnose',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}',signal:AbortSignal.timeout(19000)})
+  if(!resp.ok)throw Error(await resp.text())
+  const results=await resp.json()
+  const lines=Object.entries(results).map(([h,d])=>h+' · '+(state.interfaces?.[h]||'系统路由')+' · '+diagnosticText(d))
+  diagnosticReport=['PortRelay · '+new Date().toLocaleString(),...lines].join('\n')
+  $('diagnosticResults').innerHTML=lines.map(line=>'<p>'+esc(line)+'</p>').join('')
+  status.textContent=lines.length?'已完成 · 仅检测到入口的链路':'没有可测节点'
+  $('copyDiagnostic').disabled=!lines.length
+ }catch(e){status.textContent=e.message}finally{b.disabled=false}
+}
+$('copyDiagnostic').onclick=async()=>{
+ try{await navigator.clipboard.writeText(diagnosticReport);$('diagnosticStatus').textContent='报告已复制'}catch{$('diagnosticStatus').textContent='请手动复制下方报告'}
+}
+
+function lanRow(peer,x={}){
+ const box=document.createElement('div')
+ box.className='grid lanRule'
+ const field=(key,label,placeholder='',type='text')=>'<label>'+label+'<input data-lan="'+key+'" type="'+type+'" placeholder="'+placeholder+'" value="'+esc(String(x[key]??''))+'"></label>'
+ const check=(key,label)=>'<label class="toggle"><input type="checkbox" data-lan="'+key+'" '+(x[key]?'checked':'')+'>'+label+'</label>'
+ box.innerHTML=(peer?field('IP','对端虚拟 IP','10.91.1.2')+field('PublicKey','对端公钥')+field('Endpoint','对端可达地址','IP:端口，可留空等待连接'):
+ field('Peer','对端虚拟 IP')+field('Local','本机端口','','number')+field('Remote','虚拟端口','','number')+check('UDP','UDP（默认 TCP）')+check('Share','共享本机服务（默认访问对端）'))+'<button>移除</button>'
+ box.querySelector('button').onclick=()=>box.remove()
+ $(peer?'lanPeers':'lanPorts').append(box)
+}
+$('addPeer').onclick=()=>lanRow(true)
+$('addPort').onclick=()=>lanRow(false)
+async function lanSettings(save){
+ const read=id=>[...$(id).children].map(el=>Object.fromEntries([...el.querySelectorAll('[data-lan]')].map(x=>[x.dataset.lan,x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value.trim()])))
+ const cfg={Enabled:$('lanEnabled').checked,IP:$('lanIP').value.trim(),Listen:Number($('lanPort').value),Peers:read('lanPeers'),Ports:read('lanPorts')}
+ $('lanOpen').disabled=$('lanSave').disabled=true
+ try{
+  const res=await fetch('/api/lan'+(save?'?save=1':''),{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(save?cfg:{})})
+  if(!res.ok)throw Error(await res.text())
+  const x=await res.json(),c=x.config
+  $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中':'虚拟网络未启用')
+  $('lanKey').value=x.publicKey;$('lanIP').value=c.IP||'10.91.1.1';$('lanPort').value=c.Listen||51820;$('lanEnabled').checked=c.Enabled
+  $('lanPeers').replaceChildren();$('lanPorts').replaceChildren()
+  for(const p of c.Peers||[])lanRow(true,p)
+  for(const p of c.Ports||[])lanRow(false,p)
+  $('lanEditor').hidden=false
+ }catch(e){$('lanStatus').textContent=e.message}finally{$('lanOpen').disabled=$('lanSave').disabled=false}
+}
+$('lanOpen').onclick=()=>lanSettings(false)
+$('lanSave').onclick=()=>lanSettings(true)

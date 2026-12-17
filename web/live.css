@@ -458,3 +458,10 @@ body:not([data-view=all]) #relayPower{display:none}
 #skipVersion{margin-right:auto}
 #flowRows .flowProtocol{display:inline-block;font-weight:600;font-size:10px;color:var(--secondary);background:var(--tile);border-radius:5px;padding:2px 4px;margin-right:5px;vertical-align:middle}
 #udpIdleField[hidden]{display:none}
+.qualityBars{display:flex;align-items:flex-end;gap:4px;height:42px;margin:8px 0}
+.qualityBars span{flex:1;border-radius:3px}
+#diagnosticResults,.netFoot{overflow-wrap:anywhere}
+.lanRule{padding-block:12px;align-items:end}
+#lanEditor input:not([type=checkbox]){width:100%;min-width:0}
+#lanEditor label{min-width:0}
+#lanEditor .toggle{display:flex;align-items:center;gap:6px;margin:10px 0}

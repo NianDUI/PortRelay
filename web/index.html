@@ -278,7 +278,7 @@ function transportFields(r,k){
  const select=(label,key,value,choices)=>'<label>'+label+'<select data-path="'+k+'.'+key+'">'+choices.map(([id,text])=>'<option value="'+id+'" '+(id===value?'selected':'')+'>'+text+'</option>').join('')+'</select></label>'
  return select('监听协议','protocol',r.protocol||'tcp',[['tcp','TCP'],['udp','UDP'],['both','TCP + UDP']])+
  select('托管中转传输','transport',r.transport||'tls',[['tls','TCP/TLS'],['auto','自适应 · QUIC 与 TCP/TLS']])+
- '<div id="udpIdleField" '+(!r.protocol||r.protocol==='tcp'?'hidden':'')+'>'+field('UDP 会话空闲超时',k+'.udpIdle',r.udpIdle,'text','60s（1s 至 5m）')+'</div>'
+ '<div id="udpIdleField" '+(!r.protocol||r.protocol==='tcp'?'hidden':'')+'>'+field('UDP 会话空闲超时',k+'.udpIdle',r.udpIdle,'text','60s（1s 至 5m）') +['datagram','udpBalance'].map((key,i)=>'<label class="toggle"><input type="checkbox" data-path="'+k+'.'+key+'" '+(r[key]?'checked':'')+'>'+['优先原生 QUIC DATAGRAM','多节点分配 UDP 会话'][i]+'</label>').join('')+'</div>'
 }
 function render(){
  c.relays??=[]
@@ -303,9 +303,12 @@ function changed(){dirty=true;$('msg').textContent='有未保存的更改'}
 $('content').oninput=e=>{
  if(e.target.id==='localOverride'){changed();return}
  const t=e.target,path=t.dataset.path.split('.'),key=path.pop(),o=path.reduce((v,k)=>v[k],c)
- if(key==='protocol')$('udpIdleField').hidden=t.value==='tcp'
+ if(key==='protocol'){
+ $('udpIdleField').hidden=t.value==='tcp'
+ if(t.value==='tcp'){delete o.datagram;delete o.udpBalance;$('udpIdleField').querySelectorAll('input[type=checkbox]').forEach(el=>el.checked=false)}
+ }
  if((key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
- else o[key]=t.type==='checkbox'?!t.checked:t.type==='number'?Number(t.value):t.value
+ else o[key]=t.type==='checkbox'?key==='disabled'?!t.checked:t.checked:t.type==='number'?Number(t.value):t.value
  changed()
 }
 function closePanel(){

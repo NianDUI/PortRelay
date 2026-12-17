@@ -38,3 +38,6 @@ __pycache__/
 /scripts/publish-host
 /portrelay
 /networks-local.json
+
+/lan.json
+/quality.json

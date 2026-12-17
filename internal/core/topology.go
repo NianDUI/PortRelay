@@ -225,5 +225,18 @@ func (m *manager) meshStatus() map[string]any {
 		}
 		stats.Unlock()
 	}
-	return map[string]any{"capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
+	hist := map[string][]hourly{}
+	probesUDP := map[string]diagnostic{}
+	for _, p := range m.pools {
+		v := m.qualityLog[m.network][p.Host]
+		for _, h := range v.History {
+			if h.Hour > now/3600-24 && h.Hour <= now/3600 {
+				hist[p.Host] = append(hist[p.Host], h)
+			}
+		}
+		if v.Probe.At > 0 {
+			probesUDP[p.Host] = v.Probe
+		}
+	}
+	return map[string]any{"history": hist, "diagnostics": probesUDP, "capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
 }

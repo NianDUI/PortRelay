@@ -33,6 +33,26 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool, g *mesh) {
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return
 	}
+	if header == [2]byte{17, 0} {
+		if q, ok := conn.(*quicStream); ok && q.session.ConnectionState().TLS.NegotiatedProtocol == datagramALPN {
+			if _, err := conn.Write([]byte{0}); err != nil {
+				return
+			}
+			peer := packetChannel(conn)
+			defer peer.Close()
+			buf := make([]byte, 32)
+			for range 12 {
+				n, e := peer.Read(buf)
+				if e != nil || n != 16 {
+					return
+				}
+				if _, e = peer.Write(buf[:n]); e != nil {
+					return
+				}
+			}
+		}
+		return
+	}
 	multi := header[0] == 18
 	udp := header[0] == 17 || multi
 	if (!udp && (udpOnly || header[0] != 6)) || header[1] == 0 {
@@ -101,7 +121,8 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool, g *mesh) {
 }
 func servePackets(conn, remote net.Conn) {
 	// Only activity on this association extends its lifetime.
-	stream := &packetStream{conn}
+	stream := packetChannel(conn)
+	defer stream.Close()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -205,7 +226,7 @@ func (q *quicStream) Close() error {
 	return nil
 }
 func tunnelConfig() *quic.Config {
-	return &quic.Config{MaxIncomingStreams: 64, MaxIncomingUniStreams: -1, HandshakeIdleTimeout: timeout, MaxIdleTimeout: 6 * time.Minute}
+	return &quic.Config{EnableDatagrams: true, MaxIncomingStreams: 64, MaxIncomingUniStreams: -1, HandshakeIdleTimeout: timeout, MaxIdleTimeout: 6 * time.Minute}
 }
 
 // Own the packet socket so a retiring worker releases the port before the
@@ -226,7 +247,7 @@ func (s *quicServer) Close() error {
 func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *mesh) (*quicServer, error) {
 	// Mesh peer and pairing ALPNs must never weaken the client certificate check.
 	tc := cfg.Clone()
-	tc.NextProtos = []string{quicALPN}
+	tc.NextProtos = []string{quicALPN, datagramALPN}
 	tc.GetConfigForClient = nil
 	tc.SessionTicketsDisabled = true
 	if g != nil && g.hub != nil {
@@ -273,6 +294,12 @@ func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *m
 					if _, err := certs[0].Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 						return
 					}
+					if session.ConnectionState().TLS.NegotiatedProtocol == datagramALPN {
+						conn := &quicStream{Stream: stream, session: session, release: func() { session.CloseWithError(0, "") }}
+						defer conn.Close()
+						serveTunnel(conn, c.Routes, true, nil)
+						return
+					}
 					business.Add(1)
 					go func() {
 						defer business.Done()
@@ -296,6 +323,9 @@ func (p *pool) endpoint() string {
 func (p *pool) deferQUIC() { p.quicRetry.Store(time.Now().Add(30 * time.Second).UnixNano()) }
 
 func (p *pool) openQUIC(ctx context.Context, addr string) (*quic.Conn, error) {
+	return p.dialProtocol(ctx, addr, quicALPN)
+}
+func (p *pool) dialProtocol(ctx context.Context, addr, protocol string) (*quic.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -322,7 +352,7 @@ func (p *pool) openQUIC(ctx context.Context, addr string) (*quic.Conn, error) {
 		return nil, err
 	}
 	tc := p.client.cfg.Clone()
-	tc.NextProtos = []string{quicALPN}
+	tc.NextProtos = []string{protocol}
 	session, err := quic.Dial(ctx, socket, peer, tc, tunnelConfig())
 	if err != nil {
 		socket.Close()
