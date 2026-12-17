@@ -1,0 +1,38 @@
+name: Windows validation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build desktop fixture
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'PortRelay-package'
+          New-Item -ItemType Directory -Path "$dir/scripts","$dir/android/assets" -Force | Out-Null
+          Copy-Item scripts/install-windows.ps1 "$dir/scripts/"
+          Copy-Item android/assets/client.json "$dir/android/assets/"
+          Copy-Item LICENSE "$dir/"
+          go build -tags desktop -ldflags '-H=windowsgui -s -w' -o "$dir/portrelay.exe" .
+          if ($LASTEXITCODE) { throw 'Desktop build failed' }
+          Compress-Archive "$dir/*" "$env:RUNNER_TEMP/PortRelay.zip"
+      - name: File rollback tests
+        run: ./scripts/test-install-windows.ps1
+      - name: Native shortcuts, upgrade and rollback
+        run: ./scripts/test-native-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip"
+      - name: Tray, login mode and WebView2 lifecycle
+        run: ./scripts/test-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip" -CheckWindow
+      - name: Core regression
+        if: success() || failure()
+        run: go test -count=1 ./...

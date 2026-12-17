@@ -124,7 +124,7 @@ func windowsDesktop() bool {
 		}
 		setupTray(ctl, win, dir)
 		// Signal the installer only after both the worker and tray have started.
-		if mode == "--desktop" && len(os.Args) == 3 && strings.HasPrefix(os.Args[2], `Local\PortRelay.Setup.`) {
+		if len(os.Args) == 3 && strings.HasPrefix(os.Args[2], `Local\PortRelay.Setup.`) {
 			handle, e := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, wide(os.Args[2]))
 			if e == nil {
 				windows.SetEvent(handle)
