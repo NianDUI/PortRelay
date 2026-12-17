@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ type measurement struct {
 	At       int64   `json:"at"`
 }
 type capacity struct {
+	transports map[string]transportSample
 	sync.Mutex
 	totalUp, totalDown         int64
 	window                     [6]bucket
@@ -31,9 +33,10 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
-	Peak      float64 `json:"peak,omitempty"`
-	PeakAt    int64   `json:"peakAt,omitempty"`
-	latencyMS float64
+	Transports map[string]transportSample `json:"transports,omitempty"`
+	Peak       float64                    `json:"peak,omitempty"`
+	PeakAt     int64                      `json:"peakAt,omitempty"`
+	latencyMS  float64
 	measurement
 	TotalUp   int64   `json:"totalUp"`
 	TotalDown int64   `json:"totalDown"`
@@ -74,6 +77,7 @@ func (p *pool) usage(now int64) utilization {
 	}
 	b.Lock()
 	defer b.Unlock()
+	u.Transports = maps.Clone(b.transports)
 	u.measurement = b.sample
 	if b.peakAt > 0 && now-b.peakAt < 21600 {
 		u.Peak, u.PeakAt = b.peak, b.peakAt

@@ -52,7 +52,7 @@ func serveLeaseGraph(raw net.Conn, c config, cfg *tls.Config, targets map[string
 		}
 		switch control.ConnectionState().NegotiatedProtocol {
 		case udpALPN:
-			serveTunnel(control, c.Routes, true)
+			serveTunnel(control, c.Routes, true, graph)
 			return
 		case syncALPN:
 			graph.hub.serve(control)

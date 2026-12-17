@@ -414,13 +414,18 @@ function meshTraffic(s,key){
  for(const f of s.mesh?.flows||[]){
   if(f.listen!==key||!f.connected||f.end)continue
   count++
+  function record(v){
+   const label=[f.protocol?.toUpperCase(),f.transport].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' / ')
+   v.protocols??=[]
+   if(label&&!v.protocols.includes(label))v.protocols.push(label)
+  }
   function add(host,via,up,down,bond=false){
    const id=meshID(host,via),v=byPath.get(id)||{count:0,up:0,down:0,bond:0,bulk:0,small:0}
    v.count++;v.up+=up||0;v.down+=down||0
    if(bond)v.bond++
    if(f.bulk||f.class?.includes('大流量'))v.bulk++
    else if(f.class==='小流量')v.small++
-   byPath.set(id,v)
+   record(v);byPath.set(id,v)
   }
   if(f.paths?.length){
    for(const lane of f.paths)if(lane.active)add(lane.host,'',lane.UpRate,lane.DownRate,true)
@@ -429,7 +434,7 @@ function meshTraffic(s,key){
    add(addr.slice(0,addr.lastIndexOf(':')).replace(/^\[|\]$/g,''),via,f.upRate,f.downRate)
   }else if(f.line.includes('直连')){
    const v=direct.get(f.line)||{count:0,up:0,down:0}
-   v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;direct.set(f.line,v)
+   v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;record(v);direct.set(f.line,v)
   }
  }
  return {count,byPath,direct}
@@ -452,6 +457,7 @@ function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
   for(const id of traffic.byPath.keys())if(id.startsWith(host+'|'))vias.add(id.slice(host.length+1))
   for(const via of vias){
    const v=traffic.byPath.get(meshID(host,via))||{}
+   v.transports=s.bandwidth?.[host]?.transports
    const x=stats.get(via)||{},count=v.count||live.get(via)||0
    if(external){
     if(via)continue
@@ -693,12 +699,17 @@ function meshDetail(p,s,r){
    chip(p.status,p.bad?'bad':latency?'good':'')+(p.count?chip(p.count+' 个连接','blue'):'')+
    details.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>'+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
  }
+ const health=['TCP','UDP','QUIC'].map(name=>{
+  const sample=p.transports?.[name]
+  const recent=sample&&Date.now()/1000-sample.at<300
+  return chip(name+' '+(!sample?'未观测':!recent?'已过期':sample.ok?(name==='UDP'?'已回包':'可用'):'失败'),recent?(sample.ok?'good':'bad'):'')
+ }).join('')
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%':p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
  hop('入口',p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
  (p.via?hop('出口',p.via+(x.peerPort?' · '+x.peerPort:''),'节点间 '+(p.speed?mb(p.speed):'带宽未知')):'')+
  hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
- chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
+ health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
 }
 function drawMesh(s){
@@ -738,11 +749,11 @@ function drawMesh(s){
  const live=list.filter(p=>p.count).map(p=>{
   const type=p.bond?'聚合':p.via?'多跳':s.mesh.capabilities[p.host]?'单跳':'外部 TCP'
   const stage=p.bulk&&p.small?'混合':p.bulk?'大流量':p.small?'小流量':p.up||p.down?'传输中':'已连接'
-  const mode=type+' · '+stage
+  const mode=esc([type,...(p.protocols||[]),stage].join(' · '))
   return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,r.direct||r.alternate||r.serverRoute||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
  })
  if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
-  live.push('<div><span>'+esc(label)+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
+  live.push('<div><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
  }
  const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':''
  const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>p.host===h||p.via===h))

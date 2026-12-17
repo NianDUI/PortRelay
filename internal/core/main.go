@@ -260,7 +260,7 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 		}
 		switch conn.ConnectionState().NegotiatedProtocol {
 		case udpALPN:
-			serveTunnel(conn, routes, true)
+			serveTunnel(conn, routes, true, graph)
 			return
 		case syncALPN, exitALPN:
 			return
@@ -326,6 +326,7 @@ type routeState struct {
 	pools       []*pool
 }
 type client struct {
+	quic                      quicPool
 	capability                atomic.Int32
 	dialer                    net.Dialer
 	directTimeout, retryAfter time.Duration
@@ -557,6 +558,9 @@ func (c *client) relayTo(ctx context.Context, local net.Conn, r *routeState, hos
 			remote, err = c.connect(ctx, next, key)
 		}
 		trace(ctx, c.endpoints[next], start, err)
+		if ctx.Err() == nil {
+			meter.observeTransport("TCP", start, err == nil)
+		}
 		r.stats.record(c.endpoints[next], start, err)
 		if err != nil {
 			log.Printf("%s 经 %s 连接失败: %v", name, c.endpoints[next], err)
@@ -609,6 +613,14 @@ func run(path string) error {
 	var graph *mesh
 	if c.Control != 0 {
 		graph, err = loadMesh(filepath.Dir(path), cfg)
+		if graph != nil {
+			graph.udpRoutes = map[string]string{}
+			for _, r := range c.Routes {
+				if r.udp() {
+					graph.udpRoutes[r.Name] = r.Target
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}

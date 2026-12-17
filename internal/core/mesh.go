@@ -44,7 +44,11 @@ type permit struct {
 }
 
 func grant(entry, exit []byte, q meshRequest) []byte {
-	b, _ := json.Marshal(permit{exitALPN, sha256.Sum256(entry), sha256.Sum256(exit), q.Route, q.Probe, q.Until})
+	domain := exitALPN
+	if q.UDP {
+		domain += "/udp"
+	}
+	b, _ := json.Marshal(permit{domain, sha256.Sum256(entry), sha256.Sum256(exit), q.Route, q.Probe, q.Until})
 	return b
 }
 func readNodeCert(dir, host string, pool *x509.CertPool) []byte {
@@ -76,6 +80,7 @@ type meshExit struct {
 	cfg        *tls.Config
 }
 type mesh struct {
+	udpRoutes  map[string]string
 	downloads  sync.Map
 	ports      peerPorts
 	hub        *syncHub
@@ -87,6 +92,7 @@ type mesh struct {
 	probes     chan struct{}
 }
 type meshRequest struct {
+	UDP      bool   `json:"udp,omitempty"`
 	Download string `json:"download,omitempty"`
 	NeedPort bool   `json:"needPort,omitempty"`
 	Signer   string `json:"signer,omitempty"`
@@ -221,6 +227,12 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 	}
 	session := m.downloadOwner(q)
 	target, ok := targets[q.Route]
+	if q.UDP {
+		if q.Probe || q.Download != "" || session != nil || strings.HasPrefix(q.Route, downloadPrefix) {
+			return
+		}
+		target, ok = m.udpRoutes[q.Route]
+	}
 	if session == nil && (!ok || target != q.Target || len(q.Exits) != 0) {
 		sendFrame(conn, meshReply{Error: "出口路由不匹配"})
 		return
@@ -237,7 +249,11 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		return
 	}
 	elapsed := startMeasurement()
-	backend, err := net.DialTimeout("tcp", target, 2500*time.Millisecond)
+	network := "tcp"
+	if q.UDP {
+		network = "udp"
+	}
+	backend, err := net.DialTimeout(network, target, 2500*time.Millisecond)
 	if err != nil {
 		sendFrame(conn, meshReply{Error: "出口到目标失败"})
 		return
@@ -261,6 +277,10 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		return
 	}
 	conn.SetDeadline(time.Time{})
+	if q.UDP {
+		servePackets(conn, backend)
+		return
+	}
 	bridge(conn, backend)
 }
 
@@ -421,7 +441,7 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 
 func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	var q meshRequest
-	if readFrame(conn, &q) != nil {
+	if readFrame(conn, &q) != nil || q.UDP {
 		return
 	}
 	if strings.HasPrefix(q.Route, downloadPrefix) {

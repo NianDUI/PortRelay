@@ -277,7 +277,7 @@ function transportFields(r,k){
  if(!Object.values(state.rows).some(row=>row.supportsUDP))return ''
  const select=(label,key,value,choices)=>'<label>'+label+'<select data-path="'+k+'.'+key+'">'+choices.map(([id,text])=>'<option value="'+id+'" '+(id===value?'selected':'')+'>'+text+'</option>').join('')+'</select></label>'
  return select('监听协议','protocol',r.protocol||'tcp',[['tcp','TCP'],['udp','UDP'],['both','TCP + UDP']])+
- select('托管中转传输','transport',r.transport||'tls',[['tls','TCP/TLS'],['auto','QUIC 优先 · 自动回退 TCP/TLS']])+
+ select('托管中转传输','transport',r.transport||'tls',[['tls','TCP/TLS'],['auto','自适应 · QUIC 与 TCP/TLS']])+
  '<div id="udpIdleField" '+(!r.protocol||r.protocol==='tcp'?'hidden':'')+'>'+field('UDP 会话空闲超时',k+'.udpIdle',r.udpIdle,'text','60s（1s 至 5m）')+'</div>'
 }
 function render(){

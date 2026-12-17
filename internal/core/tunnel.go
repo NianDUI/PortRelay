@@ -1,13 +1,17 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -23,13 +27,14 @@ const (
 
 // A tunnel carries one TCP byte stream or one UDP source association. Route
 // names are resolved exclusively against the authenticated server's config.
-func serveTunnel(conn net.Conn, routes []route, udpOnly bool) {
+func serveTunnel(conn net.Conn, routes []route, udpOnly bool, g *mesh) {
 	conn.SetDeadline(time.Now().Add(timeout))
 	var header [2]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return
 	}
-	udp := header[0] == 17
+	multi := header[0] == 18
+	udp := header[0] == 17 || multi
 	if (!udp && (udpOnly || header[0] != 6)) || header[1] == 0 {
 		return
 	}
@@ -46,6 +51,32 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool) {
 	}
 	if target == "" {
 		conn.Write([]byte{1})
+		return
+	}
+	if multi {
+		var q meshRequest
+		if g == nil || readFrame(conn, &q) != nil || !q.UDP || q.Route != string(name) || len(q.Exits) != 1 || q.Probe || q.Download != "" {
+			return
+		}
+		q.Target = target
+		for _, e := range g.candidates(q) {
+			if e.host == "" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			remote, err := g.dialPeer(ctx, e, q, &pathStat{})
+			if err != nil {
+				break
+			}
+			defer remote.Close()
+			if _, err = conn.Write([]byte{0}); err == nil {
+				conn.SetDeadline(time.Time{})
+				bridge(conn, remote)
+			}
+			return
+		}
+		conn.Write([]byte{2})
 		return
 	}
 	network := "tcp"
@@ -66,6 +97,9 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool) {
 		bridge(conn, remote)
 		return
 	}
+	servePackets(conn, remote)
+}
+func servePackets(conn, remote net.Conn) {
 	// Only activity on this association extends its lifetime.
 	stream := &packetStream{conn}
 	done := make(chan struct{})
@@ -134,23 +168,44 @@ func (s *packetStream) Write(b []byte) (int, error) {
 }
 
 type quicStream struct {
+	writeMu sync.Mutex
 	*quic.Stream
 	session *quic.Conn
-	socket  net.PacketConn
+	once    sync.Once
+	release func()
 }
 
 func (q *quicStream) LocalAddr() net.Addr  { return q.session.LocalAddr() }
 func (q *quicStream) RemoteAddr() net.Addr { return q.session.RemoteAddr() }
-func (q *quicStream) CloseWrite() error    { return q.Stream.Close() }
+func (q *quicStream) Write(b []byte) (int, error) {
+	q.writeMu.Lock()
+	defer q.writeMu.Unlock()
+	return q.Stream.Write(b)
+}
+func (q *quicStream) CloseWrite() error {
+	q.writeMu.Lock()
+	defer q.writeMu.Unlock()
+	return q.Stream.Close()
+}
 func (q *quicStream) Close() error {
-	err := q.session.CloseWithError(0, "")
-	if q.socket != nil {
-		q.socket.Close()
-	}
-	return err
+	q.once.Do(func() {
+		q.CancelRead(0)
+		// A blocked write cannot finish until the peer reads. Reset only this
+		// stream in that case, preserving a graceful FIN for queued data otherwise.
+		if q.writeMu.TryLock() {
+			q.Stream.Close()
+			q.writeMu.Unlock()
+		} else {
+			q.CancelWrite(0)
+		}
+		if q.release != nil {
+			q.release()
+		}
+	})
+	return nil
 }
 func tunnelConfig() *quic.Config {
-	return &quic.Config{MaxIncomingStreams: 1, MaxIncomingUniStreams: -1, HandshakeIdleTimeout: timeout, MaxIdleTimeout: 6 * time.Minute}
+	return &quic.Config{MaxIncomingStreams: 64, MaxIncomingUniStreams: -1, HandshakeIdleTimeout: timeout, MaxIdleTimeout: 6 * time.Minute}
 }
 
 // Own the packet socket so a retiring worker releases the port before the
@@ -199,19 +254,32 @@ func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *m
 			go func() {
 				defer business.Done()
 				defer session.CloseWithError(0, "")
-				deadline, cancel := context.WithTimeout(ctx, timeout)
-				stream, err := session.AcceptStream(deadline)
-				cancel()
-				if err != nil {
-					return
-				}
-				conn := &quicStream{Stream: stream, session: session}
-				serveTunnel(conn, c.Routes, false)
-				// A QUIC connection close does not wait for outstanding stream data.
-				conn.CloseWrite()
-				select {
-				case <-session.Context().Done():
-				case <-time.After(timeout):
+				for {
+					stream, err := session.AcceptStream(ctx)
+					if err != nil {
+						return
+					}
+					// A reused connection must not extend trust after device revocation.
+					roots := tc.ClientCAs
+					if g != nil && g.hub != nil {
+						if current := g.hub.clientConfig(tc); current != nil {
+							roots = current.ClientCAs
+						}
+					}
+					certs := session.ConnectionState().TLS.PeerCertificates
+					if len(certs) == 0 {
+						return
+					}
+					if _, err := certs[0].Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+						return
+					}
+					business.Add(1)
+					go func() {
+						defer business.Done()
+						conn := &quicStream{Stream: stream, session: session}
+						defer conn.Close()
+						serveTunnel(conn, c.Routes, false, g)
+					}()
 				}
 			}()
 		}
@@ -227,7 +295,7 @@ func (p *pool) endpoint() string {
 }
 func (p *pool) deferQUIC() { p.quicRetry.Store(time.Now().Add(30 * time.Second).UnixNano()) }
 
-func (p *pool) dialQUIC(ctx context.Context, addr string) (net.Conn, error) {
+func (p *pool) openQUIC(ctx context.Context, addr string) (*quic.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -260,16 +328,14 @@ func (p *pool) dialQUIC(ctx context.Context, addr string) (net.Conn, error) {
 		socket.Close()
 		return nil, err
 	}
-	stream, err := session.OpenStreamSync(ctx)
-	if err != nil {
-		session.CloseWithError(0, "")
-		socket.Close()
-		return nil, err
-	}
-	return &quicStream{stream, session, socket}, nil
+	context.AfterFunc(session.Context(), func() { socket.Close() })
+	return session, nil
 }
 
 func (p *pool) tunnel(ctx context.Context, key string, udp, useQUIC bool) (conn net.Conn, err error) {
+	return p.openTunnel(ctx, key, udp, useQUIC, nil)
+}
+func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q *meshRequest) (conn net.Conn, err error) {
 	addr := p.endpoint()
 	limit := p.client.dialer.Timeout
 	if limit <= 0 {
@@ -281,7 +347,16 @@ func (p *pool) tunnel(ctx context.Context, key string, udp, useQUIC bool) (conn 
 		limit = min(limit, 1800*time.Millisecond)
 	}
 	start := time.Now()
-	defer func() { trace(ctx, transport+" "+addr, start, err) }()
+	defer func() {
+		if ctx.Err() == nil {
+			sample := "TCP"
+			if useQUIC {
+				sample = "QUIC"
+			}
+			p.meter.observeTransport(sample, start, err == nil)
+		}
+		trace(ctx, transport+" "+addr, start, err)
+	}()
 	dial, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if useQUIC {
@@ -310,9 +385,34 @@ func (p *pool) tunnel(ctx context.Context, key string, udp, useQUIC bool) (conn 
 	if udp {
 		proto = 17
 	}
+	if q != nil {
+		proto = 18
+		var cs tls.ConnectionState
+		switch c := conn.(type) {
+		case *tls.Conn:
+			cs = c.ConnectionState()
+		case *quicStream:
+			cs = c.session.ConnectionState().TLS
+		}
+		cert := p.client.cfg.Certificates[0]
+		signer, ok := cert.PrivateKey.(ed25519.PrivateKey)
+		if !ok || len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, q.entryPin) || len(q.Exits) != 1 {
+			conn.Close()
+			return nil, fmt.Errorf("UDP 入口身份不匹配")
+		}
+		q.UDP = true
+		q.Signer = fingerprint(cert.Certificate[0])
+		q.Until = time.Now().Unix() + 60
+		q.Exits[0].Token = ed25519.Sign(signer, grant(q.entryPin, q.Exits[0].Cert, *q))
+	}
 	var ack [1]byte
 	if _, err = conn.Write(append([]byte{proto, byte(len(key))}, key...)); err == nil {
-		_, err = io.ReadFull(conn, ack[:])
+		if q != nil {
+			err = sendFrame(conn, q)
+		}
+		if err == nil {
+			_, err = io.ReadFull(conn, ack[:])
+		}
 	}
 	if err == nil && ack[0] != 0 {
 		err = targetError(ack[0])
@@ -328,7 +428,7 @@ func (p *pool) tunnel(ctx context.Context, key string, udp, useQUIC bool) (conn 
 	return conn, nil
 }
 func (r *routeState) quicTCP(ctx context.Context, local net.Conn, p *pool) bool {
-	if p.quicRetry.Load() > time.Now().UnixNano() {
+	if !p.preferQUIC() {
 		return false
 	}
 	start := time.Now()

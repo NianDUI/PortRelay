@@ -147,37 +147,57 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 	}
 	r.distribute(eligible, r.Policy.large(n) || spill)
 	f.setDecision(r.Policy.large(n) || spill, spill)
-	for _, p := range eligible {
-		if s.ctx.Err() != nil {
-			return
+	for idx, p := range eligible {
+		var exits []candidate
+		if r.Policy.Mesh == "adaptive" && p.Control != 0 && len(p.pin) > 0 {
+			exits = r.meshQuery(p.Host, r.Policy.large(n) || spill).Exits
 		}
-		start := time.Now()
-		var conn net.Conn
-		var err error
-		transport := "TCP/TLS"
-		if r.Transport == "auto" && p.quicRetry.Load() <= start.UnixNano() {
-			conn, err = p.tunnel(s.ctx, r.key(), true, true)
-			if err == nil {
-				transport = "QUIC"
+		for hop := -1; hop < len(exits); hop++ {
+			var q *meshRequest
+			via := ""
+			if hop >= 0 {
+				q = &meshRequest{Route: r.key(), entryPin: p.pin, Exits: []candidate{exits[hop]}}
+				via = " → " + exits[hop].Host
+			}
+			if s.ctx.Err() != nil {
+				return
+			}
+			start := time.Now()
+			var conn net.Conn
+			var err error
+			transport := "TCP/TLS"
+			if r.Transport == "auto" && p.preferQUIC() {
+				conn, err = p.openTunnel(s.ctx, r.key(), true, true, q)
+				if err == nil {
+					transport = "QUIC"
+				}
+			}
+			if conn == nil && s.ctx.Err() == nil {
+				conn, err = p.openTunnel(s.ctx, r.key(), true, false, q)
+			}
+			r.stats.record("UDP 中转 "+p.Host, start, err)
+			if s.ctx.Err() != nil {
+				if conn != nil {
+					conn.Close()
+				}
+				return
+			}
+			r.stats.health(p.Host, err == nil)
+			if err != nil {
+				continue
+			}
+			path := udpPath{&packetStream{conn}, "中转 " + conn.RemoteAddr().String() + via, transport, p}
+			wait := time.Duration(0)
+			if r.Policy.Mesh == "adaptive" && (hop+1 < len(exits) || idx+1 < len(eligible)) {
+				wait = limit
+			}
+			var retry bool
+			pending, retry = s.exchange(socket, path, idle, wait, pending)
+			if !retry {
+				return
 			}
 		}
-		if conn == nil && s.ctx.Err() == nil {
-			conn, err = p.tunnel(s.ctx, r.key(), true, false)
-		}
-		r.stats.record("UDP 中转 "+p.Host, start, err)
-		if s.ctx.Err() != nil {
-			if conn != nil {
-				conn.Close()
-			}
-			return
-		}
-		r.stats.health(p.Host, err == nil)
-		if err != nil {
-			continue
-		}
-		path := udpPath{&packetStream{conn}, "中转 " + conn.RemoteAddr().String(), transport, p}
-		s.exchange(socket, path, idle, 0, pending)
-		return
+
 	}
 	r.stats.status("无可用 UDP 线路")
 }
@@ -222,6 +242,7 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 	stop := context.AfterFunc(s.ctx, func() { path.Close() })
 	defer stop()
 	path.SetReadDeadline(time.Now().Add(idle))
+	began := time.Now()
 	var responded atomic.Bool
 	done := make(chan error, 1)
 	reader := make(chan struct{})
@@ -241,7 +262,9 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 			if s.ctx.Err() != nil {
 				return
 			}
-			responded.Store(true)
+			if !responded.Swap(true) {
+				meter.observeTransport("UDP", began, true)
+			}
 			path.SetReadDeadline(time.Now().Add(idle))
 			if _, err = socket.WriteToUDPAddrPort(b[:n], s.peer); err != nil {
 				done <- err
@@ -285,6 +308,7 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 		if first.IsZero() {
 			first = time.Now()
 		} else if wait > 0 && !responded.Load() && time.Since(first) >= wait {
+			meter.observeTransport("UDP", began, false)
 			trace(s.ctx, "UDP "+path.RemoteAddr().String(), first, fmt.Errorf("未收到回包，后续报文换路"))
 			return pending, true
 		}

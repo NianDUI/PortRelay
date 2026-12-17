@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -443,4 +444,76 @@ func TestQUICPortRelease(t *testing.T) {
 		t.Fatal(e)
 	}
 	fresh.Close()
+}
+
+func TestTransportChoiceAndReuse(t *testing.T) {
+	dir := testKeys(t)
+	listener := tcpTestListener(t)
+	// Leave TCP unread while the UDP backend on the same port echoes.
+	udp, e := net.ListenPacket("udp4", listener.Addr().String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer udp.Close()
+	go func() {
+		buf := make([]byte, 100)
+		n, addr, e := udp.ReadFrom(buf)
+		if e == nil {
+			udp.WriteTo(buf[:n], addr)
+		}
+	}()
+	node := testRelay(t, dir, listener.Addr().String(), true)
+	cfg, err := identity(dir, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pool{meter: &capacity{}, client: &client{cfg: cfg, endpoints: []string{net.JoinHostPort(node.Host, fmt.Sprint(node.Ports[0]))}}}
+	a, err := p.tunnel(t.Context(), "echo", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := p.tunnel(t.Context(), "echo", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if a.(*quicStream).session != b.(*quicStream).session {
+		t.Fatal("expected shared connection")
+	}
+	peer, e := listener.Accept()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer peer.Close()
+	done := make(chan error, 1)
+	go func() { _, err := a.Write(make([]byte, 32<<20)); done <- err }()
+	deadline := time.Now().Add(time.Second)
+	for a.(*quicStream).writeMu.TryLock() {
+		a.(*quicStream).writeMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no active writer")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	a.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("write was not interrupted")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked writer")
+	}
+	b.SetDeadline(time.Now().Add(2 * time.Second))
+	assertPacket(t, &packetStream{b}, []byte("still alive"))
+	p.meter.observeTransport("TCP", time.Now(), true)
+	p.meter.observeTransport("QUIC", time.Now().Add(-time.Second), true)
+	if p.preferQUIC() {
+		t.Fatal("expected faster TCP")
+	}
+	p.meter.observeTransport("TCP", time.Now(), false)
+	if !p.preferQUIC() {
+		t.Fatal("expected healthy QUIC")
+	}
 }

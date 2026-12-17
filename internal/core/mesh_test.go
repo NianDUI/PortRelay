@@ -57,6 +57,7 @@ func TestMeshFallback(t *testing.T) {
 		}
 	}()
 	backend := target.Addr().String()
+	udpTarget := dualEcho(t)
 	start := func(dir string) (*mesh, net.Listener, *tls.Config) {
 		cfg, e := identity(dir, "server")
 		if e != nil {
@@ -66,6 +67,8 @@ func TestMeshFallback(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		graph.udpRoutes = map[string]string{"packet": udpTarget}
+		cfg.NextProtos = append(cfg.NextProtos, udpALPN)
 		l := listen()
 		go func() {
 			for {
@@ -73,7 +76,7 @@ func TestMeshFallback(t *testing.T) {
 				if e != nil {
 					return
 				}
-				go serveLeaseGraph(c, config{Host: "127.0.0.1", Ports: []int{0, 0}, Rotate: "1s"}, cfg, map[string]string{"echo": backend}, graph)
+				go serveLeaseGraph(c, config{Routes: []route{{Name: "packet", Target: udpTarget, Protocol: "udp"}}, Host: "127.0.0.1", Ports: []int{0, 0}, Rotate: "1s"}, cfg, map[string]string{"echo": backend}, graph)
 			}
 		}()
 		return graph, l, cfg
@@ -91,6 +94,24 @@ func TestMeshFallback(t *testing.T) {
 	query := func() meshRequest {
 		return meshRequest{Route: "echo", Exits: []candidate{{Host: "127.0.0.1", Port: exit.Addr().(*net.TCPAddr).Port, Cert: cert.Certificates[0].Certificate[0]}}}
 	}
+	t.Run("UDPExit", func(t *testing.T) {
+		q := query()
+		q.Route = "packet"
+		q.entryPin = first.cert.Certificate[0]
+		p := &pool{client: cl}
+		conn, e := p.openTunnel(t.Context(), q.Route, true, false, &q)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		assertPacket(t, &packetStream{conn}, []byte("via exit"))
+		q.Token = q.Exits[0].Token
+		q.UDP = false
+		if last.authorized(q.entryPin, q) {
+			t.Fatal("UDP grant accepted for TCP")
+		}
+	})
 	lease := lease{ctx: context.Background(), node: relay{Host: "127.0.0.1", Control: entry.Addr().(*net.TCPAddr).Port, Ports: []int{1, 65535}}}
 	data, err := lease.acquire(cl)
 	if err != nil || cl.capability.Load() != 1 {
