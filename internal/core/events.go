@@ -22,7 +22,8 @@ func (m *manager) snapshot(cache *metadataCache) map[string]any {
 	rows := map[string]any{}
 	for addr, entry := range m.entries {
 		row := entry.state.report()
-		row["listening"] = entry.listener != nil
+		row["listening"] = entry.listener != nil || entry.packets != nil
+		row["supportsUDP"] = true
 		if m.paused {
 			row["summary"] = "转发已关闭"
 			row["next"] = ""

@@ -13,7 +13,7 @@ func bindInterface(d *net.Dialer, name string) error {
 	}
 	d.Control = func(network, address string, c syscall.RawConn) error {
 		level, option := syscall.IPPROTO_IP, syscall.IP_BOUND_IF
-		if network == "tcp6" {
+		if network == "tcp6" || network == "udp6" {
 			level, option = syscall.IPPROTO_IPV6, syscall.IPV6_BOUND_IF
 		}
 		var sockErr error

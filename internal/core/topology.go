@@ -31,7 +31,7 @@ func topologyInterval(minutes int) time.Duration {
 	return time.Duration(minutes) * time.Minute
 }
 func meshEnabled(r *routeState) bool {
-	return r != nil && !r.Disabled && r.Policy.Direct != "only" && r.Policy.Mesh == "adaptive"
+	return r != nil && r.tcp() && !r.Disabled && r.Policy.Direct != "only" && r.Policy.Mesh == "adaptive"
 }
 
 // Called with the manager lock, on the existing minute tick. Skip busy periods

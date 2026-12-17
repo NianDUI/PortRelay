@@ -47,7 +47,8 @@ let flowData=[],statusKey='all',selectedID='',paused=false,flowRead=0,hover=fals
 const states={all:'全部',active:'活跃',failed:'失败',closed:'已结束'}
 const clock=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false})
 const elapsed=s=>[Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':')
-function pathText(r){return [labels[r.rule],r.decision,r.line,r.sideHost?'辅助下载 '+r.sideHost:''].filter(Boolean).join(' → ')}
+function flowProtocol(r){return r.protocol==='udp'?'UDP':'TCP'}
+function pathText(r){return [flowProtocol(r),r.transport,labels[r.rule],r.decision,r.line,r.sideHost?'辅助下载 '+r.sideHost:''].filter(Boolean).join(' → ')}
 function flowDetail(r){
  const pane=$('flowDetail')
  pane.hidden=!r
@@ -58,11 +59,12 @@ function flowDetail(r){
  const pct=Math.round(100*p.Down/Math.max(1,r.download))
  return '<div class="hop"><b>'+esc(p.host)+'</b> · '+(p.active?(p.host===r.mainDownload?'当前主力':'在线'):r.end?'已结束':'已释放')+'<p>↓ '+size(p.DownRate)+'/s · ↑ '+size(p.UpRate)+'/s</p><p>下载 '+size(p.Down)+' · '+pct+'%　上传 '+size(p.Up)+'</p><div class="load"><i style="width:'+Math.min(100,pct)+'%"></i></div></div>'
  }).join('')
+ const datagrams=r.protocol==='udp'?row('报文状态',r.received?'已收到回包':r.sent?'已发出 · 暂无回包':'等待发送')+row('发送 / 接收',(r.sent||0)+' / '+(r.received||0)+' 个报文')+row('本机丢弃',(r.drops||0)+' 个报文'):''
  const hops=[r.source,r.name+' · '+r.listen,labels[r.rule],r.decision,r.line?.replace(/^聚合 /,'聚合首连 '),r.peer].filter(Boolean)
- patchHTML(pane,'<div class="row"><h3>连接详情</h3><button class="icon" data-dismiss="1">✕</button></div><h3>'+esc(r.target||r.name)+'</h3><p>'+states[r.status]+' · TCP</p><hr><b>连接路径</b><div class="track">'+hops.map(h=>'<div class="hop">'+esc(h)+'</div>').join('')+'</div>'+(contributions?'<hr><b>聚合路径 · 累计下载占比</b>'+(r.end?'':row('当前阶段',r.bulk?'大流量':'常规')+row('当前下载主力',r.mainDownload||'等待数据'))+'<div class="track">'+contributions+'</div>':'')+'<hr><b>地址与流量</b>'+row('建连时选路',r.decision||r.line)+row(r.end?'最后采样分类':'当前流量分类',r.class||'待采样')+(r.decision?'<p>流量分类随速率变化，下载加速保留原 TCP 会话。</p>':'')+(r.sideHost?row('辅助下载节点',r.sideHost+(r.sideActive?' · 使用中':' · 已结束'))+row('辅助通道下载',size(r.sideBytes||0))+row('主通道下载',size(Math.max(0,r.download-(r.sideBytes||0)))):'')+row('大流量阈值',r.thresholdKBps?r.thresholdKBps.toFixed(1)+' KB/s':'—')+row('来源',r.source)+row('入口',r.listen)+row('配置目标',r.target||'由服务端指定')+row('实际对端',r.peer||'—')+row('上传',size(r.upload)+' · '+size(r.upRate)+'/s')+row('下载',size(r.download)+' · '+size(r.downRate)+'/s')+'<hr><b>时间线</b>'+row('开始',new Date(r.start).toLocaleString())+row('建连',r.connected?(r.connected-r.start)+' ms':'—')+row('持续',elapsed(r.seconds))+(r.end?row('结束',clock(r.end)):'')+'<div class="track">'+events+'</div><div class="tools"><button data-only="'+esc(r.name)+'">只看此映射</button>'+(r.status==='active'?'<button class="remove" data-close="'+esc(r.id)+'">断开连接</button>':'')+'</div>')
+ patchHTML(pane,'<div class="row"><h3>连接详情</h3><button class="icon" data-dismiss="1">✕</button></div><h3>'+esc(r.target||r.name)+'</h3><p>'+states[r.status]+' · '+flowProtocol(r)+'</p>'+row('实际传输',r.transport||(r.paths?.length?'TCP/TLS · 聚合':'—'))+datagrams+'<hr><b>连接路径</b><div class="track">'+hops.map(h=>'<div class="hop">'+esc(h)+'</div>').join('')+'</div>'+(contributions?'<hr><b>聚合路径 · 累计下载占比</b>'+(r.end?'':row('当前阶段',r.bulk?'大流量':'常规')+row('当前下载主力',r.mainDownload||'等待数据'))+'<div class="track">'+contributions+'</div>':'')+'<hr><b>地址与流量</b>'+row('建连时选路',r.decision||r.line)+row(r.end?'最后采样分类':'当前流量分类',r.class||'待采样')+(r.decision&&r.protocol!=='udp'?'<p>流量分类随速率变化，下载加速保留原 TCP 会话。</p>':'')+(r.sideHost?row('辅助下载节点',r.sideHost+(r.sideActive?' · 使用中':' · 已结束'))+row('辅助通道下载',size(r.sideBytes||0))+row('主通道下载',size(Math.max(0,r.download-(r.sideBytes||0)))):'')+row('大流量阈值',r.thresholdKBps?r.thresholdKBps.toFixed(1)+' KB/s':'—')+row('来源',r.source)+row('入口',r.listen)+row('配置目标',r.target||'由服务端指定')+row('实际对端',r.peer||'—')+row('上传',size(r.upload)+' · '+size(r.upRate)+'/s')+row('下载',size(r.download)+' · '+size(r.downRate)+'/s')+'<hr><b>时间线</b>'+row('开始',new Date(r.start).toLocaleString())+row('建连',r.connected?(r.connected-r.start)+' ms':'—')+row('持续',elapsed(r.seconds))+(r.end?row('结束',clock(r.end)):'')+'<div class="track">'+events+'</div><div class="tools"><button data-only="'+esc(r.name)+'">只看此映射</button>'+(r.status==='active'?'<button class="remove" data-close="'+esc(r.id)+'">断开连接</button>':'')+'</div>')
 }
 function matches(r,term){
- const fields={host:r.target,ip:[r.target,r.source,r.peer,r.listen].join(' '),exit:[r.line,...(r.paths||[]).map(p=>p.host)].join(' '),rule:pathText(r),net:'tcp',name:r.name}
+ const fields={host:r.target,ip:[r.target,r.source,r.peer,r.listen].join(' '),exit:[r.line,...(r.paths||[]).map(p=>p.host)].join(' '),rule:pathText(r),net:flowProtocol(r),transport:r.transport||'',name:r.name}
  const [key,...rest]=term.split(':')
  const text=rest.length&&Object.hasOwn(fields,key)?fields[key]:Object.values(fields).join(' ')
  return String(text).toLowerCase().includes(rest.length&&Object.hasOwn(fields,key)?rest.join(':'):term)
@@ -83,7 +85,7 @@ function drawFlows(force=false){
  const compact=[]
  for(const r of rows){
  const prev=compact.at(-1)
- if(r.status==='failed'&&prev?.status==='failed'&&prev.name===r.name&&prev.target===r.target&&r.attempts?.at(-1)?.error===prev.attempts?.at(-1)?.error&&r.start-prev.start<60000&&r.id!==selectedID&&prev.id!==selectedID){
+ if(r.status==='failed'&&prev?.status==='failed'&&prev.protocol===r.protocol&&prev.name===r.name&&prev.target===r.target&&r.attempts?.at(-1)?.error===prev.attempts?.at(-1)?.error&&r.start-prev.start<60000&&r.id!==selectedID&&prev.id!==selectedID){
  compact[compact.length-1]={...r,repeats:(prev.repeats||1)+1}
  }else compact.push(r)
  }
@@ -100,7 +102,7 @@ function drawFlows(force=false){
  const rowsHTML=compact.map(r=>{
  const line=r.paths?.length?(r.mainDownload||'聚合')+' · '+(r.end?r.paths.length:r.paths.filter(p=>p.active).length)+' 路':(r.line==='直连'?'DIRECT':r.line.replace(/^中转 /,''))+(r.sideActive?' ＋ '+r.sideHost:'')
  const active=r.status==='active'
- return '<tr data-select="'+r.id+'" class="'+(r.id===selectedID?'picked ':'')+(active?'':r.status==='failed'?'failed':'ended')+'"><td title="'+esc(r.name)+'">'+esc(r.name)+'</td><td title="'+esc(r.target||r.name)+'">'+esc(r.target||r.name)+(r.repeats?' × '+r.repeats:'')+'</td><td><span class="outlet" title="'+esc(pathText(r))+'">'+esc(line)+'</span></td><td>'+amount(r.downRate)+'/s</td><td>'+amount(r.upRate)+'/s</td><td>'+amount(r.upload+r.download)+'</td><td>'+(active?'<button class="terminate" title="断开此连接" data-close="'+r.id+'"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M5 5l10 10"/></svg></button>':r.status==='failed'?'失败':'—')+'</td></tr>'
+ return '<tr data-select="'+r.id+'" class="'+(r.id===selectedID?'picked ':'')+(active?'':r.status==='failed'?'failed':'ended')+'"><td title="'+esc(r.name)+'"><span class="flowProtocol">'+flowProtocol(r)+'</span>'+esc(r.name)+'</td><td title="'+esc(r.target||r.name)+'">'+esc(r.target||r.name)+(r.repeats?' × '+r.repeats:'')+'</td><td><span class="outlet" title="'+esc(pathText(r))+'">'+(r.transport==='QUIC'?'QUIC · ':'')+esc(line)+'</span></td><td>'+amount(r.downRate)+'/s</td><td>'+amount(r.upRate)+'/s</td><td>'+amount(r.upload+r.download)+'</td><td>'+(active?'<button class="terminate" title="断开此连接" data-close="'+r.id+'"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M5 5l10 10"/></svg></button>':r.status==='failed'?'失败':'—')+'</td></tr>'
  }).join('')
  const html='<table><thead><tr>'+title+'<th></th></tr></thead><tbody>'+(rowsHTML||'<tr><td colspan="7" class="emptyFlow">暂无符合条件的连接</td></tr>')+'</tbody></table>'
  if(box._lastHTML!==html){
@@ -708,12 +710,12 @@ function drawMesh(s){
  const hosts=[...new Set((s.config.relays||[]).map(n=>n.host).filter(h=>Object.hasOwn(s.mesh?.capabilities||{},h)))]
  const traffic=meshTraffic(s,key)
  const managed=hosts.length
- for(const n of s.config.relays||[])if(n.type==='tcp'&&!n.disabled&&(!n.route||n.route===r?.name)&&!hosts.includes(n.host))hosts.push(n.host)
- const enabled=t&&r&&!r.disabled&&t.policy.mesh==='adaptive'&&t.policy.direct!=='only'
+ for(const n of s.config.relays||[])if(r?.protocol!=='udp'&&n.type==='tcp'&&!n.disabled&&(!n.route||n.route===r?.name)&&!hosts.includes(n.host))hosts.push(n.host)
+ const enabled=t&&r&&r.protocol!=='udp'&&!r.disabled&&t.policy.mesh==='adaptive'&&t.policy.direct!=='only'
  $('meshTest').disabled=!enabled||meshBusy||s.mesh?.probing||!managed
  $('meshTest').textContent=meshBusy||s.mesh?.probing?'检测中…':'检测路径'
  select.disabled=meshBusy
- $('meshNotice').textContent=meshNote
+ $('meshNotice').textContent=r?.protocol==='udp'?'UDP 映射仅展示实际会话，不进行 TCP 目标探测。':r?.protocol==='both'?'路径检测仅验证 TCP，UDP 回包请在实时连接中查看。':meshNote
  const empty= !r?'暂无端口映射':r.disabled?'此映射已停用':!s.mesh?'正在获取拓扑…':''
  if(empty){stopMesh();meshCache='';patchHTML($('meshPaths'),'<section class="netEmpty">'+empty+'</section>');return}
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)

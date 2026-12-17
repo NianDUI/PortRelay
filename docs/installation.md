@@ -9,7 +9,7 @@ git clone https://github.com/NianDUI/PortRelay.git
 cd PortRelay
 ```
 
-源码构建需要 Go 1.24 或更高版本。首次使用可以手动创建映射，也可以按[设备同步指南](guide.md#设备同步)导入配置。
+源码构建需要 Go 1.26 或更高版本。首次使用可以手动创建映射，也可以按[设备同步指南](guide.md#设备同步)导入配置。
 
 macOS、Windows 桌面版和 Android 版支持按目标选择出口。管理页展示当前预计使用的网卡，已有连接可能仍使用之前的出口。其他平台使用系统路由。
 

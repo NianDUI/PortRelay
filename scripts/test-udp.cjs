@@ -1,0 +1,117 @@
+// Run from the repository root with Go, Chrome and playwright-core.
+// Two isolated processes use temporary identities and loopback ports only.
+const assert=require('node:assert/strict')
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const {execFileSync,spawn}=require('node:child_process')
+const {once}=require('node:events')
+const net=require('node:net'),dgram=require('node:dgram')
+const {chromium}=require('playwright-core')
+const host='127.0.0.1'
+async function port(){
+ const s=net.createServer().listen(0,host)
+ await once(s,'listening')
+ const n=s.address().port
+ s.close()
+ return n
+}
+async function main(){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'relay-udp-'))
+ const bin=path.join(dir,process.platform==='win32'?'relay.exe':'relay')
+ const children=[]
+ const tcp=net.createServer(c=>c.pipe(c)),udp=dgram.createSocket('udp4')
+ let browser,client,sender
+ function start(file,cfg){
+  fs.writeFileSync(path.join(dir,file),JSON.stringify(cfg))
+  const child=spawn(bin,[file],{cwd:dir,stdio:['ignore','ignore','inherit']})
+  children.push(child)
+  return child
+ }
+ try{
+  execFileSync('go',['build','-o',bin,'./cmd/portrelay'])
+  execFileSync(bin,['init'],{cwd:dir})
+  tcp.listen(0,host)
+  await once(tcp,'listening')
+  const target=tcp.address().port
+  udp.on('message',(b,peer)=>udp.send(b,peer.port,peer.address))
+  udp.bind(target,host)
+  await once(udp,'listening')
+  const control=await port(),data=await port(),local=await port(),web=await port()
+  const addr=n=>host+':'+n
+  const server=start('server.json',{mode:'server',host,control,ports:[data,data],quic:true,routes:[{name:'echo',target:addr(target),protocol:'both'}]})
+  start('client.json',{mode:'client',web:addr(web),interface:'system',relays:[{host,control,ports:[data,data]}],routes:[{name:'echo',listen:addr(local),policy:{direct:'relay'}}]})
+  browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-proxy-server']})
+  const p=await browser.newPage({viewport:{width:1060,height:820}})
+  p.setDefaultTimeout(10000)
+  const errors=[]
+  p.on('pageerror',e=>errors.push(e.message))
+  await p.goto('http://'+addr(web)+'/?app')
+  await p.click('#routeRows [data-edit="0"]')
+  const field=k=>p.locator('[data-path="routes.0.'+k+'"]')
+  assert.equal(await field('protocol').inputValue(),'tcp')
+  await field('protocol').selectOption('both')
+  await field('transport').selectOption('auto')
+  await field('udpIdle').fill('45s')
+  await p.click('#save')
+  await p.locator('#drawer').waitFor({state:'hidden'})
+  await p.getByText('本机入口 · TCP + UDP',{exact:true}).first().waitFor()
+  const cfg=JSON.parse(fs.readFileSync(path.join(dir,'client.json')))
+  assert.equal(cfg.routes[0].protocol,'both')
+  assert.equal(cfg.routes[0].transport,'auto')
+  assert.equal(cfg.routes[0].udpIdle,'45s')
+  async function echo(expected){
+   const signal=AbortSignal.timeout(12500)
+   client=net.connect(local,host)
+   const reply=once(client,'data',{signal})
+   client.write('hello')
+   sender=dgram.createSocket('udp4')
+   const packet=once(sender,'message',{signal})
+   sender.send('datagram',local,host)
+   const [[b],[d]]=await Promise.all([reply,packet])
+   assert.equal(b.toString(),'hello')
+   assert.equal(d.toString(),'datagram')
+   await p.waitForFunction(mode=>flowData.filter(f=>f.status==='active'&&f.transport===mode&&f.download>0).length===2,expected)
+   const views=await p.evaluate(()=>flowData.filter(f=>f.status==='active'))
+   assert.deepEqual(views.map(v=>v.protocol).sort(),['tcp','udp'])
+   assert.equal(views.find(v=>v.protocol==='udp').received,1)
+  }
+  await p.click('nav button[data-view="flows"]')
+  await echo('QUIC')
+  await p.click('#searchToggle')
+  await p.fill('#filter','net:udp transport:quic')
+  const rows=p.locator('#flowRows tr[data-select]')
+  await p.waitForFunction(()=>document.querySelectorAll('#flowRows tr[data-select]').length===1)
+  assert.match(await rows.first().innerText(),/UDP/)
+  await rows.first().click()
+  const detail=p.locator('#flowDetail')
+  await detail.getByText('已收到回包',{exact:true}).waitFor()
+  assert.match(await detail.innerText(),/QUIC/)
+  await p.setViewportSize({width:390,height:820})
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await p.click('#flowDetail [data-close]')
+  await p.waitForFunction(()=>!flowData.some(f=>f.protocol==='udp'&&f.status==='active'))
+  await p.fill('#filter','net:tcp')
+  await p.waitForFunction(()=>document.querySelector('#flowRows .flowProtocol')?.textContent==='TCP')
+  client.destroy();sender.close();sender=null
+  await p.fill('#filter','')
+  await p.waitForFunction(()=>!flowData.some(f=>f.status==='active'))
+  const exited=once(server,'exit')
+  server.kill()
+  await exited
+  start('server.json',{mode:'server',host,control,ports:[data,data],routes:[{name:'echo',target:addr(target),protocol:'both'}]})
+  await echo('TCP/TLS')
+  assert.deepEqual(errors,[])
+  console.log('Dynamic relay, desktop and mobile UI, QUIC and TLS fallback passed')
+ }finally{
+  client?.destroy();sender?.close()
+  if(browser)await browser.close()
+  await Promise.all(children.map(async child=>{
+   if(child.exitCode!==null||child.signalCode)return
+   const done=once(child,'exit')
+   child.kill()
+   await done
+  }))
+  tcp.close();udp.close()
+  fs.rmSync(dir,{recursive:true,force:true})
+ }
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

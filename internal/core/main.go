@@ -29,6 +29,9 @@ const speedRoute = "\x00portrelay-speed-v1"
 const speedLimit = 8 << 20
 
 type route struct {
+	Protocol      string `json:"protocol,omitempty"`
+	Transport     string `json:"transport,omitempty"`
+	UDPIdle       string `json:"udpIdle,omitempty"`
 	SharedListen  string `json:"sharedListen,omitempty"`
 	ServerRoute   string `json:"serverRoute,omitempty"`
 	Alternate     string `json:"alternate,omitempty"`
@@ -42,7 +45,18 @@ type route struct {
 	Listen string `json:"listen"`
 	Target string `json:"target,omitempty"`
 }
+
+func (r route) tcp() bool { return r.Protocol != "udp" }
+func (r route) udp() bool { return r.Protocol == "udp" || r.Protocol == "both" }
+func (r route) key() string {
+	if r.ServerRoute != "" {
+		return r.ServerRoute
+	}
+	return r.Name
+}
+
 type config struct {
+	QUIC            bool   `json:"quic,omitempty"`
 	BondExit        bool   `json:"bondExit,omitempty"`
 	TopologyMinutes int    `json:"topologyMinutes,omitempty"`
 	SpeedHours      int    `json:"speedHours,omitempty"`
@@ -85,8 +99,8 @@ func parseConfig(data []byte) (config, error) {
 		return c, fmt.Errorf("mode 应为 client 或 server")
 	}
 	if c.Mode == "client" {
-		if c.Control != 0 {
-			return c, fmt.Errorf("客户端请在节点内配置 control")
+		if c.Control != 0 || c.QUIC {
+			return c, fmt.Errorf("客户端请在节点内配置 control，在映射中设置 transport")
 		}
 		if err := c.validateClient(); err != nil {
 			return c, err
@@ -139,6 +153,21 @@ func parseConfig(data []byte) (config, error) {
 			return c, fmt.Errorf("无效或重复的 name %q", r.Name)
 		}
 		names[r.Name] = true
+		if r.Protocol != "" && r.Protocol != "tcp" && !r.udp() {
+			return c, fmt.Errorf("%s: protocol 仅支持 tcp、udp 或 both", r.Name)
+		}
+		if c.BondExit && (c.QUIC || r.udp()) {
+			return c, fmt.Errorf("聚合出口仅接受 TCP")
+		}
+		if r.Transport != "" && (c.Mode != "client" || (r.Transport != "auto" && r.Transport != "tls")) {
+			return c, fmt.Errorf("%s: transport 仅支持客户端 auto 或 tls", r.Name)
+		}
+		if r.UDPIdle != "" {
+			d, e := time.ParseDuration(r.UDPIdle)
+			if c.Mode != "client" || e != nil || d < time.Second || d > 5*time.Minute {
+				return c, fmt.Errorf("%s: udpIdle 仅支持客户端 1s 至 5m", r.Name)
+			}
+		}
 		addr := r.Target
 		if c.Mode == "client" {
 			for key, v := range map[string]string{"directTimeout": r.DirectTimeout, "retryAfter": r.RetryAfter} {
@@ -216,17 +245,29 @@ func serve(raw net.Conn, cfg *tls.Config, targets map[string]string) {
 	serveData(raw, cfg, targets, nil)
 }
 func serveData(raw net.Conn, cfg *tls.Config, targets map[string]string, graph *mesh) {
+	serveEndpoint(raw, cfg, targets, graph, nil)
+}
+func serveStatic(raw net.Conn, c config, cfg *tls.Config, targets map[string]string) {
+	serveEndpoint(raw, cfg, targets, nil, c.Routes)
+}
+func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, graph *mesh, routes []route) {
 	conn := tls.Server(raw, cfg)
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
-	if graph != nil {
+	if graph != nil || routes != nil {
 		if conn.Handshake() != nil {
 			return
 		}
 		switch conn.ConnectionState().NegotiatedProtocol {
+		case udpALPN:
+			serveTunnel(conn, routes, true)
+			return
 		case syncALPN, exitALPN:
 			return
 		case meshALPN:
+			if graph == nil {
+				return
+			}
 			conn.SetDeadline(time.Now().Add(12 * time.Second))
 			graph.forward(conn, targets)
 			return
@@ -401,10 +442,18 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 	if f := currentFlow(ctx); f != nil {
 		f.setDecision(r.Policy.large(bytes) || spill, spill)
 	}
+	if r.Transport == "auto" && len(ordered) > 0 && ordered[0].Type != "tcp" {
+		if r.quicTCP(ctx, local, ordered[0]) {
+			return
+		}
+	}
 	if r.Policy.Download == "bond" && len(ordered) > 0 && ordered[0].Type != "tcp" && r.bond(ctx, local, ordered, r.Policy.large(bytes) || spill) {
 		return
 	}
-	for _, p := range ordered {
+	for pos, p := range ordered {
+		if pos > 0 && r.Transport == "auto" && p.Type != "tcp" && r.quicTCP(ctx, local, p) {
+			return
+		}
 		if p.Type == "tcp" {
 			start := time.Now()
 			addr := p.client.endpoints[0]
@@ -464,10 +513,7 @@ func (c *client) relayTo(ctx context.Context, local net.Conn, r *routeState, hos
 	}
 	for _, next := range order {
 		start := time.Now()
-		key := name
-		if r.ServerRoute != "" {
-			key = r.ServerRoute
-		}
+		key := r.key()
 		var remote net.Conn
 		var err error
 		var reply meshReply
@@ -534,6 +580,18 @@ func (c *client) relayTo(ctx context.Context, local net.Conn, r *routeState, hos
 	return false
 }
 
+// Preserve an explicit IPv4 or IPv6 bind, including wildcard addresses.
+func listenNetwork(network, address string) string {
+	host, _, _ := net.SplitHostPort(address)
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() != nil {
+			return network + "4"
+		}
+		return network + "6"
+	}
+	return network
+}
+
 func run(path string) error {
 	c, err := load(path)
 	if err != nil {
@@ -555,6 +613,9 @@ func run(path string) error {
 			return err
 		}
 	}
+	if !c.BondExit {
+		cfg.NextProtos = append(cfg.NextProtos, udpALPN)
+	}
 	if graph != nil && graph.hub != nil {
 		go graph.hub.mirrorLoop(ctx)
 	}
@@ -569,7 +630,9 @@ func run(path string) error {
 	routes := c.Routes
 	targets := map[string]string{}
 	for _, r := range routes {
-		targets[r.Name] = r.Target
+		if r.tcp() {
+			targets[r.Name] = r.Target
+		}
 	}
 	routes = nil
 	for _, addr := range endpoints {
@@ -582,19 +645,23 @@ func run(path string) error {
 		}
 	}()
 	for _, r := range routes {
-		network := "tcp"
-		host, _, _ := net.SplitHostPort(r.Listen)
-		if ip := net.ParseIP(host); ip != nil {
-			network = "tcp6"
-			if ip.To4() != nil {
-				network = "tcp4"
-			}
-		}
-		l, err := net.Listen(network, r.Listen)
+		l, err := net.Listen(listenNetwork("tcp", r.Listen), r.Listen)
 		if err != nil {
 			return err
 		}
 		listeners = append(listeners, l)
+	}
+	var packetListeners []*quicServer
+	if c.QUIC {
+		for _, addr := range endpoints {
+			listener, err := startQUIC(ctx, addr, c, cfg, graph)
+			if err != nil {
+				log.Printf("QUIC %s 未启用，保留 TCP/TLS: %v", addr, err)
+				continue
+			}
+			defer listener.Close()
+			packetListeners = append(packetListeners, listener)
+		}
 	}
 	var accepts sync.WaitGroup
 	failures := make(chan error, len(listeners))
@@ -620,7 +687,7 @@ func run(path string) error {
 						if c.BondExit {
 							serveBond(conn, cfg, targets)
 						} else {
-							serve(conn, cfg, targets)
+							serveStatic(conn, c, cfg, targets)
 						}
 					}
 				}()
@@ -631,6 +698,9 @@ func run(path string) error {
 	select {
 	case <-drain:
 		cancel()
+		for _, l := range packetListeners {
+			l.Close()
+		}
 		if graph != nil && graph.hub != nil {
 			graph.hub.Lock()
 			graph.hub.Unlock()

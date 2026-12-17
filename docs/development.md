@@ -27,9 +27,11 @@ Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运�
 
 ## 开发验收
 
+- 在已安装 Chrome 和 Node.js 且可以加载 `playwright-core` 的环境运行 `node scripts/test-udp.cjs`。它会构建临时程序，使用独立证书和本机回环地址验证双协议配置、QUIC、TCP/TLS 回退和实时会话界面。
+
 - [进度与验收边界](../ROADMAP.md) 和 [网络扩展评估](network-evaluation.md) 记录桌面、移动端、拓扑与独立传输实验。
 - `pwsh -NoProfile -File scripts/test-install-windows.ps1` 使用临时目录验证安装文件的替换和回滚，模拟快捷方式与启动信号。Windows 实际桌面仍使用 `scripts/test-windows.ps1` 检查核心控制。
-- 签名核心集成测试需准备独立的可信目录。放入旧版客户端程序 `old`、当前配置中心程序 `current`（Windows 均追加 `.exe`）、已签名的 `release.json` 和对应的 `core-darwin-arm64` 或 `core-windows-amd64.exe`。旧客户端构建号必须低于签名核心。将环境变量 `PORTRELAY_UPGRADE_FIXTURE` 指向该目录，运行 `go test -run '^TestSignedUpgradeIntegration$' -count=1 -v .`。测试会执行目录中的两个程序，在回环地址启动临时配置中心和回显服务，不读取正式配置。未设置时自动跳过。
+- 签名核心集成测试需准备独立的可信目录。放入旧版客户端程序 `old`、当前配置中心程序 `current`（Windows 均追加 `.exe`）、已签名的 `release.json` 和对应的 `core-darwin-arm64` 或 `core-windows-amd64.exe`。旧客户端构建号必须低于签名核心。将环境变量 `PORTRELAY_UPGRADE_FIXTURE` 指向该目录，运行 `go test -run '^TestSignedUpgradeIntegration$' -count=1 -v ./internal/core`。测试会执行目录中的两个程序，在回环地址启动临时配置中心和回显服务，不读取正式配置。未设置时自动跳过。
 
 - 关闭现有客户端后，在 Windows 桌面运行 `./scripts/test-windows.ps1 -Package <安装包路径> -CheckWindow`。脚本在临时目录检查托盘就绪、静默启动、重复实例、自启开关、暂停与重启，并两次打开和关闭 WebView2 窗口。检查登录项时使用临时 APPDATA。省略 `-CheckWindow` 可跳过窗口测试。
 

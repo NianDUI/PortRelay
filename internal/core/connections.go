@@ -14,6 +14,8 @@ import (
 
 type flowKey struct{}
 type flow struct {
+	protocol, transport                string
+	sent, received, drops              atomic.Int64
 	bulk                               atomic.Bool
 	boost                              chan struct{}
 	previewAt                          time.Time
@@ -41,12 +43,15 @@ type flow struct {
 
 // 调用方持有 manager 锁。每条连接有独立的取消域，配置更新不改变其身份。
 func (m *manager) track(parent context.Context, conn net.Conn, r *routeState) (context.Context, func()) {
+	return m.trackSource(parent, conn.RemoteAddr().String(), "tcp", r)
+}
+func (m *manager) trackSource(parent context.Context, source, protocol string, r *routeState) (context.Context, func()) {
 	if m.flows == nil {
 		m.flows = make(map[string]*flow)
 	}
 	m.sequence++
 	ctx, cancel := context.WithCancel(parent)
-	f := &flow{route: r, target: r.Direct, rule: r.Policy.Direct, prevTime: time.Now(), id: fmt.Sprintf("%x-%d", m.started.UnixNano(), m.sequence), source: conn.RemoteAddr().String(), listen: r.Listen, name: r.Name, started: time.Now(), cancel: cancel}
+	f := &flow{route: r, target: r.Direct, rule: r.Policy.Direct, prevTime: time.Now(), id: fmt.Sprintf("%x-%d", m.started.UnixNano(), m.sequence), source: source, protocol: protocol, listen: r.Listen, name: r.Name, started: time.Now(), cancel: cancel}
 	if f.target == "" {
 		f.target = r.Alternate
 	}
@@ -107,6 +112,11 @@ func trace(ctx context.Context, addr string, start time.Time, err error) {
 }
 
 type flowView struct {
+	Protocol     string     `json:"protocol"`
+	Transport    string     `json:"transport,omitempty"`
+	Sent         int64      `json:"sent,omitempty"`
+	Received     int64      `json:"received,omitempty"`
+	Drops        int64      `json:"drops,omitempty"`
 	Bulk         bool       `json:"bulk,omitempty"`
 	MainDownload string     `json:"mainDownload,omitempty"`
 	Paths        []pathView `json:"paths,omitempty"`
@@ -146,7 +156,7 @@ func (f *flow) view(done, stopped bool) flowView {
 		f.downRate = int64(float64(down-f.prevDown) / dt)
 		f.prevUp, f.prevDown, f.prevTime = up, down, now
 	}
-	v := flowView{Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: f.sideBytes.Load(), SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
+	v := flowView{Protocol: f.protocol, Transport: f.transport, Sent: f.sent.Load(), Received: f.received.Load(), Drops: f.drops.Load(), Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: f.sideBytes.Load(), SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
 	if !done {
 		v.Bulk = f.bulk.Load()
 		v.MainDownload = f.mainDownload(v.Paths)

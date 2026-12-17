@@ -761,6 +761,7 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	f.node = primary
 	f.class.last = time.Now()
 	f.connected = time.Now().UnixMilli()
+	f.transport = "TCP/TLS"
 	f.label.Store(label)
 	f.peer = first.RemoteAddr().String()
 	f.mu.Unlock()

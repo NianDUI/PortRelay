@@ -46,11 +46,14 @@ func serveLeaseGraph(raw net.Conn, c config, cfg *tls.Config, targets map[string
 	control := tls.Server(raw, cfg)
 	defer control.Close()
 	control.SetDeadline(time.Now().Add(timeout))
-	if graph != nil {
+	if graph != nil || len(cfg.NextProtos) > 0 {
 		if control.Handshake() != nil {
 			return
 		}
 		switch control.ConnectionState().NegotiatedProtocol {
+		case udpALPN:
+			serveTunnel(control, c.Routes, true)
+			return
 		case syncALPN:
 			graph.hub.serve(control)
 			return

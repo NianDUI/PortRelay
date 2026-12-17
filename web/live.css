@@ -456,3 +456,5 @@ body:not([data-view=all]) #relayPower{display:none}
 #releaseNotice .tools{display:flex;flex-wrap:wrap;justify-content:flex-end;margin-top:6px}
 #releaseNotice button{font-size:13px;padding:9px 12px}
 #skipVersion{margin-right:auto}
+#flowRows .flowProtocol{display:inline-block;font-weight:600;font-size:10px;color:var(--secondary);background:var(--tile);border-radius:5px;padding:2px 4px;margin-right:5px;vertical-align:middle}
+#udpIdleField[hidden]{display:none}

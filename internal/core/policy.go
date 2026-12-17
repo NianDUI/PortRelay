@@ -127,9 +127,10 @@ type relay struct {
 	Mbps     float64 `json:"mbps"`
 }
 type pool struct {
-	warm warmLane
-	pin  []byte
-	busy bool // protected by meter mutex
+	quicRetry atomic.Int64
+	warm      warmLane
+	pin       []byte
+	busy      bool // protected by meter mutex
 	relay
 	client *client
 	meter  *capacity
@@ -474,6 +475,13 @@ func (r *routeState) pipe(ctx context.Context, local, remote net.Conn, label str
 				}
 			}
 			f.peer = remote.RemoteAddr().String()
+			if _, ok := remote.(*quicStream); ok {
+				f.transport = "QUIC"
+			} else if meter != nil && f.node != nil && f.node.Type != "tcp" {
+				f.transport = "TCP/TLS"
+			} else {
+				f.transport = "TCP"
+			}
 			if label == "备用直连" {
 				f.target = r.Alternate
 			}

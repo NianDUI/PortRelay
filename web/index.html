@@ -252,7 +252,7 @@ function dashboard(s){
  const details=logs.map(([k,v])=>'<p class="'+(v.error?'error':'')+'">'+esc(v.at+'　'+k+'　'+v.ms+' ms　'+(v.error||'成功'))+'</p>').join('')
  const addr=k=>esc(k)+(s.interfaces[k]?' · '+esc(s.interfaces[k]):'')
  return '<div class="mapping"><div class="mapHead"><span class="symbol">'+icon('link')+'</span><b>'+esc(r.name)+'</b>'+chip(t.summary,t.count?'good':'')+'<button class="small" data-edit="'+i+'">配置</button></div>'+
- '<div class="mapBody"><div><small>本机入口</small>'+esc(r.listen)+'<small>'+(!r.direct&&!r.alternate?'仅中转':labels[t.policy.direct])+'</small></div>'+
+ '<div class="mapBody"><div><small>本机入口 · '+protocolName(r)+'</small>'+esc(r.listen)+'<small>'+(!r.direct&&!r.alternate?'仅中转':labels[t.policy.direct])+'</small></div>'+
  '<div><small>目标地址</small>'+(r.direct?addr(r.direct):'服务端指定')+(r.alternate?'<small>备用 '+addr(r.alternate)+'</small>':'')+'</div>'+
  '<div><small>上行 / 下行</small>↑ '+size(t.upRate)+'/s　↓ '+size(t.downRate)+'/s<small>近 10 秒 · '+size(t.bytes)+'</small></div></div>'+
  '<div class="mapPath">'+(a.length?summary:'')+chip((t.large?'大':'小')+'流量 · '+labels[t.preference])+(t.holdLeft>0&&t.policy.traffic==='auto'?chip('大流量保持 '+t.holdLeft+' 秒','blue'):'')+(t.next?'<span>'+(t.spill?'负载分流 → ':'中转候选 · ')+esc(t.next)+'</span>':'')+'</div>'+
@@ -270,6 +270,16 @@ function dashboard(s){
 
 }
 const toggle=(path,obj)=>'<label class="toggle"><input type="checkbox" data-path="'+path+'.disabled" '+(obj.disabled?'':'checked')+'>启用</label>'
+function protocolName(r){
+ return r.protocol==='both'?'TCP + UDP':r.protocol==='udp'?'UDP':'TCP'
+}
+function transportFields(r,k){
+ if(!Object.values(state.rows).some(row=>row.supportsUDP))return ''
+ const select=(label,key,value,choices)=>'<label>'+label+'<select data-path="'+k+'.'+key+'">'+choices.map(([id,text])=>'<option value="'+id+'" '+(id===value?'selected':'')+'>'+text+'</option>').join('')+'</select></label>'
+ return select('监听协议','protocol',r.protocol||'tcp',[['tcp','TCP'],['udp','UDP'],['both','TCP + UDP']])+
+ select('托管中转传输','transport',r.transport||'tls',[['tls','TCP/TLS'],['auto','QUIC 优先 · 自动回退 TCP/TLS']])+
+ '<div id="udpIdleField" '+(!r.protocol||r.protocol==='tcp'?'hidden':'')+'>'+field('UDP 会话空闲超时',k+'.udpIdle',r.udpIdle,'text','60s（1s 至 5m）')+'</div>'
+}
 function render(){
  c.relays??=[]
  const box=$('content')
@@ -286,13 +296,14 @@ function render(){
  const r=c.routes[editing],k='routes.'+editing
  r.policy??={}
  $('heading').textContent=r.name?'配置映射 · '+r.name:'新建映射'
- box.innerHTML='<article><div class="row"><h3>TCP 映射</h3>'+toggle(k,r)+'</div><div class="grid">'+field('映射名称',k+'.name',r.name)+field('服务端路由名',k+'.serverRoute',r.serverRoute,'text','默认与映射同名')+field('共享监听入口',k+(r.sharedListen?'.sharedListen':'.listen'),r.sharedListen||r.listen)+'<label>仅本机覆盖入口<input id="localOverride" placeholder="留空跟随共享入口" value="'+esc(r.sharedListen?r.listen:'')+'"></label>'+field('主直连目标 · 全局网卡',k+'.direct',r.direct)+field('备用直连 · 系统路由 / ZeroTier',k+'.alternate',r.alternate)+'</div><p>修改直连目标不会改变服务端配置。关闭入口后，已有连接可以继续传输。</p></article><section><h3>独立策略</h3>'+policy(r.policy,k+'.policy',true)+'<div class="grid">'+field('直连超时',k+'.directTimeout',r.directTimeout,'text','继承 · '+c.directTimeout)+field('失败重试间隔',k+'.retryAfter',r.retryAfter,'text','继承 · '+c.retryAfter)+'</div><p>数值和时长留空继承全局设置。</p></section><button class="remove" data-action="remove">移除此映射</button>'
+ box.innerHTML='<article><div class="row"><h3>端口映射</h3>'+toggle(k,r)+'</div><div class="grid">'+field('映射名称',k+'.name',r.name)+transportFields(r,k)+field('服务端路由名',k+'.serverRoute',r.serverRoute,'text','默认与映射同名')+field('共享监听入口',k+(r.sharedListen?'.sharedListen':'.listen'),r.sharedListen||r.listen)+'<label>仅本机覆盖入口<input id="localOverride" placeholder="留空跟随共享入口" value="'+esc(r.sharedListen?r.listen:'')+'"></label>'+field('主直连目标 · 全局网卡',k+'.direct',r.direct)+field('备用直连 · 系统路由 / ZeroTier',k+'.alternate',r.alternate)+'</div><p>修改直连目标不会改变服务端配置。关闭入口会结束 UDP 会话。UDP 中转需在服务端允许对应协议。QUIC 优先使用托管节点的单跳线路，建连失败再回退。</p></article><section><h3>独立策略</h3>'+policy(r.policy,k+'.policy',true)+'<div class="grid">'+field('直连超时',k+'.directTimeout',r.directTimeout,'text','继承 · '+c.directTimeout)+field('失败重试间隔',k+'.retryAfter',r.retryAfter,'text','继承 · '+c.retryAfter)+'</div><p>数值和时长留空继承全局设置。</p></section><button class="remove" data-action="remove">移除此映射</button>'
  }
 }
 function changed(){dirty=true;$('msg').textContent='有未保存的更改'}
 $('content').oninput=e=>{
  if(e.target.id==='localOverride'){changed();return}
  const t=e.target,path=t.dataset.path.split('.'),key=path.pop(),o=path.reduce((v,k)=>v[k],c)
+ if(key==='protocol')$('udpIdleField').hidden=t.value==='tcp'
  if((key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
  else o[key]=t.type==='checkbox'?!t.checked:t.type==='number'?Number(t.value):t.value
  changed()
@@ -370,7 +381,7 @@ $('save').onclick=async()=>{
  if(c.routes.some(r=>r.policy?.thresholdMiB===0)||!c.policy.thresholdMiB)throw Error('阈值需大于 0，映射留空继承全局设置')
  const resp=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save','X-Config-Version':editTag},body:JSON.stringify(c)})
  if(!resp.ok)throw Error(await resp.text())
- dirty=false;$('drawer').close();$('toast').textContent='已应用 · 已建立的连接保持原线路'
+ dirty=false;$('drawer').close();$('toast').textContent='已应用 · 新会话使用新配置'
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',3500)
  }catch(e){$('msg').textContent=e.message}
  finally{busy=false;$('content').inert=false;$('reset').disabled=false;refresh()}

@@ -23,6 +23,7 @@ import (
 var page = web.Page()
 
 type mapping struct {
+	packets  *net.UDPConn
 	listener net.Listener
 	state    *routeState
 }
@@ -214,6 +215,12 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 	}
 	next := map[string]mapping{}
 	fresh := map[string]net.Listener{}
+	packets := map[string]*net.UDPConn{}
+	defer func() {
+		for _, u := range packets {
+			u.Close()
+		}
+	}()
 	defer func() {
 		for _, l := range fresh {
 			l.Close()
@@ -227,18 +234,21 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 		r.Policy = c.Policy.merge(r.Policy)
 		eligible := make([]*pool, 0, len(pools))
 		for _, p := range pools {
-			if p.Type != "tcp" || p.Route == r.Name {
+			if p.Type != "tcp" || (r.tcp() && p.Route == r.Name) {
 				node := p.relay
 				node.tuning = node.tuning.overlay(override)
 				eligible = append(eligible, &pool{pin: p.pin, relay: node, client: p.client, meter: p.meter})
 			}
+		}
+		if r.udp() && !r.Disabled && enabled == 0 && (r.Policy.Direct == "relay" || r.Direct == "" && r.Alternate == "") {
+			return fmt.Errorf("%s 缺少 UDP 目标，外部 TCP 节点不能转发 UDP", r.Name)
 		}
 		if !r.Disabled && len(eligible) == 0 && enabled == 0 && (r.Policy.Direct == "relay" || r.Direct == "" && r.Alternate == "") {
 			return fmt.Errorf("%s 没有可用目标", r.Name)
 		}
 		old := m.entries[r.Listen]
 		l := old.listener
-		if r.Disabled || paused {
+		if r.Disabled || paused || !r.tcp() {
 			l = nil
 		} else if l == nil {
 			l, err = net.Listen("tcp", r.Listen)
@@ -247,11 +257,25 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 			}
 			fresh[r.Listen] = l
 		}
+		u := old.packets
+		if r.Disabled || paused || !r.udp() {
+			u = nil
+		} else if u == nil {
+			a, e := net.ResolveUDPAddr("udp", r.Listen)
+			if e != nil {
+				return e
+			}
+			u, e = net.ListenUDP("udp", a)
+			if e != nil {
+				return e
+			}
+			packets[r.Listen] = u
+		}
 		stats := &metrics{}
 		if old.state != nil && old.state.Name == r.Name && old.state.ServerRoute == r.ServerRoute && old.state.Direct == r.Direct && old.state.Alternate == r.Alternate {
 			stats = old.state.stats
 		}
-		next[r.Listen] = mapping{l, &routeState{route: r, stats: stats, pools: eligible, penalty: penalty}}
+		next[r.Listen] = mapping{packets: u, listener: l, state: &routeState{route: r, stats: stats, pools: eligible, penalty: penalty}}
 	}
 	if persist {
 		if err = save(m.path, c); err != nil {
@@ -288,6 +312,9 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 	m.speedError = map[string]string{}
 	m.checks = map[string]observation{}
 	for addr, old := range m.entries {
+		if old.packets != nil && old.packets != next[addr].packets {
+			old.packets.Close()
+		}
 		if old.listener != nil && next[addr].listener != old.listener {
 			old.listener.Close()
 		}
@@ -302,6 +329,11 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 		go m.accept(l, addr)
 	}
 	fresh = nil
+	for addr, u := range packets {
+		log.Print("监听 UDP ", addr)
+		go m.acceptUDP(u, addr)
+	}
+	packets = nil
 	if paused {
 		return nil
 	}
@@ -486,6 +518,9 @@ func runClient(ctx context.Context, path string, c config) error {
 		defer m.Unlock()
 		m.cancel()
 		for _, e := range m.entries {
+			if e.packets != nil {
+				e.packets.Close()
+			}
 			if e.listener != nil {
 				e.listener.Close()
 			}
@@ -495,6 +530,11 @@ func runClient(ctx context.Context, path string, c config) error {
 		m.Lock()
 		m.cancel()
 		for addr, v := range m.entries {
+			if v.packets != nil {
+				v.packets.Close()
+				v.packets = nil
+				m.entries[addr] = v
+			}
 			if v.listener != nil {
 				v.listener.Close()
 				v.listener = nil
