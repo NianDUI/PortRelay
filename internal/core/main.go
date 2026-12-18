@@ -324,6 +324,7 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 }
 
 type routeState struct {
+	links      atomic.Pointer[linkReport]
 	udpHistory sync.Map
 	udpCursor  atomic.Uint64
 	route

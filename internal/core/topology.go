@@ -238,5 +238,5 @@ func (m *manager) meshStatus() map[string]any {
 			probesUDP[p.Host] = v.Probe
 		}
 	}
-	return map[string]any{"history": hist, "diagnostics": probesUDP, "capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
+	return map[string]any{"links": m.links, "linksFresh": m.links.fresh(now), "history": hist, "diagnostics": probesUDP, "capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
 }

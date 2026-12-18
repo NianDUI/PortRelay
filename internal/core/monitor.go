@@ -50,6 +50,9 @@ func (r *routeState) report() map[string]any {
 	pred := r.prediction(m.recentPressure(now.Unix(), total))
 	order, spill := r.choose(pred)
 	next := ""
+	if !r.tcp() {
+		r.rankUDP(order, pred, spill)
+	}
 
 	var candidates []string
 	for _, p := range order {

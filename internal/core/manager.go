@@ -31,6 +31,7 @@ type mapping struct {
 var errRestart = errors.New("restart requested")
 
 type manager struct {
+	links             *linkReport
 	lan               localLAN
 	network           string
 	qualityLog        networkLog
@@ -328,6 +329,7 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 	}
 	m.pools, m.cert = pools, cert
 	m.cfg, m.entries, m.warning, m.base = c, next, warning, base
+	m.loadLinks()
 	if paused {
 		m.stopLAN()
 	} else {
@@ -409,9 +411,15 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(90 * time.Second))
 		m.agent.api(w, r)
-	case (r.URL.Path == "/api/topology" || r.URL.Path == "/api/diagnose" || r.URL.Path == "/api/lan") && r.Method == "POST":
+	case r.URL.Path == "/api/links" && r.Method == "GET":
+		m.linkAPI(w, r)
+	case (r.URL.Path == "/api/links" || r.URL.Path == "/api/topology" || r.URL.Path == "/api/diagnose" || r.URL.Path == "/api/lan") && r.Method == "POST":
 		if r.Header.Get("Origin") != "http://"+host || r.Header.Get("X-PortRelay") != "save" || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "来源无效", 403)
+			return
+		}
+		if r.URL.Path == "/api/links" {
+			m.linkAPI(w, r)
 			return
 		}
 		if r.URL.Path == "/api/lan" {

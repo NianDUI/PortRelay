@@ -152,6 +152,7 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 	if r.UDPBalance && len(eligible) > 1 && r.Policy.preferredHost(n) == "auto" {
 		r.balanceUDP(eligible)
 	}
+	r.rankUDP(eligible, n, spill)
 	for idx, p := range eligible {
 		var exits []candidate
 		if r.Policy.Mesh == "adaptive" && p.Control != 0 && len(p.pin) > 0 {
@@ -172,7 +173,8 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 			var conn net.Conn
 			var err error
 			transport := "TCP/TLS"
-			if r.Datagram && q == nil && p.nativeReady() {
+			preferUDP := r.ingressTier(p, start.Unix()) < 2
+			if preferUDP && r.Datagram && q == nil && p.nativeReady() {
 				conn, err = p.native(s.ctx, r.key())
 				trace(s.ctx, "QUIC DATAGRAM "+p.endpoint(), start, err)
 				if s.ctx.Err() == nil {
@@ -182,7 +184,7 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 					transport = "QUIC DATAGRAM"
 				}
 			}
-			if conn == nil && r.Transport == "auto" && p.preferQUIC() {
+			if preferUDP && conn == nil && r.Transport == "auto" && p.preferQUIC() {
 				conn, err = p.openTunnel(s.ctx, r.key(), true, true, q)
 				if err == nil {
 					transport = "QUIC"
@@ -381,6 +383,22 @@ func (r *routeState) udpOptions(entry string, exits []candidate) []candidate {
 	}
 	if weights[""] == 0 {
 		weights[""] = -2
+	}
+	l := r.links.Load()
+	if l.fresh(now) && r.Policy.Mode != "off" {
+		target := targetHost(r.Direct)
+		for _, option := range options {
+			via := option.Host
+			last := via
+			if last == "" {
+				last = entry
+			}
+			if weights[via] == 2 {
+				weights[via] = 12
+				continue
+			}
+			weights[via] += 3 * l.tier(last, target, now)
+		}
 	}
 	sort.SliceStable(options, func(i, j int) bool { return weights[options[i].Host] < weights[options[j].Host] })
 	return options

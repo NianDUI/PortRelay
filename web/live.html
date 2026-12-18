@@ -28,6 +28,16 @@
  <div class="row meshControls"><select id="meshRoute" aria-label="映射"></select><select id="meshSort" aria-label="路径排序"><option value="host">按入口分组</option><option value="delay">耗时从低到高</option><option value="speed">带宽从高到低</option></select><button id="meshTest" class="primary">检测路径</button></div>
  <div class="netFoot"><button id="runDiagnostic">一键诊断</button><button id="copyDiagnostic" disabled>复制报告</button><span id="diagnosticStatus" role="status"></span></div>
  <div id="diagnosticResults"></div>
+ <details id="segmentPanel">
+  <summary>逐段 UDP 丢包 <span id="segmentStatus"></span></summary>
+  <div class="segmentControls">
+   <select id="segmentScope" aria-label="链路范围"><option>全部链路</option><option>选中路径</option><option>有丢包</option></select>
+   <select id="segmentMetric" aria-label="丢包方向"><option>往返</option><option>去程</option><option>回程</option></select>
+   <button id="copySegments">复制明细</button>
+  </div>
+  <div id="segmentRows"></div>
+  <p id="segmentHelp"></p>
+ </details>
  <p id="meshNotice" role="status"></p><div id="meshPaths"></div>
  <p>路径检测仅连接已配置目标。每条节点间链路最多下载 512 KiB 测试数据。耗时包含建连，节点间带宽不代表目标端的可用带宽。外部 TCP 不参加互联。</p>
 </div>

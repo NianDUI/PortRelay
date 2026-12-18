@@ -465,3 +465,11 @@ body:not([data-view=all]) #relayPower{display:none}
 #lanEditor input:not([type=checkbox]){width:100%;min-width:0}
 #lanEditor label{min-width:0}
 #lanEditor .toggle{display:flex;align-items:center;gap:6px;margin:10px 0}
+#segmentPanel{padding:12px 14px;margin:10px 0;border-radius:14px;background:var(--card)}
+#segmentPanel summary{cursor:pointer;font-weight:600}
+#segmentStatus,.segmentRow span{font-size:12px;color:var(--secondary)}
+.segmentControls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.segmentControls select{width:auto;min-width:0}
+.segmentRow{display:grid;grid-template-columns:minmax(0,1fr) auto 105px 90px;gap:8px;align-items:center;padding:8px 0;font-variant-numeric:tabular-nums;border-top:1px solid color-mix(in srgb,currentColor 9%,transparent)}
+.segmentRow b{overflow-wrap:anywhere;font-weight:500}
+@media(max-width:950px){.segmentRow{grid-template-columns:minmax(0,1fr) auto}.segmentRow b{grid-column:1/-1}.segmentRow .chip{grid-column:2;grid-row:2/4}}

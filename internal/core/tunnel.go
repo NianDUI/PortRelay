@@ -458,7 +458,7 @@ func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q 
 	return conn, nil
 }
 func (r *routeState) quicTCP(ctx context.Context, local net.Conn, p *pool) bool {
-	if !p.preferQUIC() {
+	if !p.preferQUIC() || r.ingressTier(p, time.Now().Unix()) == 2 {
 		return false
 	}
 	start := time.Now()

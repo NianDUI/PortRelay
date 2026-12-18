@@ -704,12 +704,13 @@ function meshDetail(p,s,r){
   const recent=sample&&Date.now()/1000-sample.at<300
   return chip(name+' '+(!sample?'未观测':!recent?'已过期':sample.ok?(name==='UDP'?'已回包':'可用'):'失败'),recent?(sample.ok?'good':'bad'):'')
  }).join('')
+ const segmentInfo=selectedSegments(s.mesh,r,p).map(v=>v.label+' '+lossText(v.edge,0)).join('　')
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%':p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
  hop('入口'+(p.protocols?.length?' · '+p.protocols.join('、'):''),p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
  (p.via?hop('出口 · TCP/TLS',p.via+(x.peerPort?' · '+x.peerPort:''),'节点间 '+(p.speed?mb(p.speed):'带宽未知')):'')+
  hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
- health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
+ (segmentInfo?'<span>'+esc((s.mesh.linksFresh?'UDP 往返丢包 · ':'UDP 已过期 · ')+segmentInfo)+'</span>':'')+health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
 }
 function drawMesh(s){
@@ -728,11 +729,11 @@ function drawMesh(s){
  select.disabled=meshBusy
  $('meshNotice').textContent=r?.protocol==='udp'?'UDP 映射仅展示实际会话，不进行 TCP 目标探测。':r?.protocol==='both'?'路径检测仅验证 TCP，UDP 回包请在实时连接中查看。':meshNote
  const empty= !r?'暂无端口映射':r.disabled?'此映射已停用':!s.mesh?'正在获取拓扑…':''
- if(empty){stopMesh();meshCache='';patchHTML($('meshPaths'),'<section class="netEmpty">'+empty+'</section>');return}
+ if(empty){$('segmentPanel').hidden=true;stopMesh();meshCache='';patchHTML($('meshPaths'),'<section class="netEmpty">'+empty+'</section>');return}
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
- const signature=JSON.stringify([readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ const signature=JSON.stringify([s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
  const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
  const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
@@ -740,6 +741,7 @@ function drawMesh(s){
  const rank=p=>meshFilter==='error'?(p.bad?0:1):p.count?-1-(p.down||0)-(p.up||0):p.ok?1:p.bad?3:2
  list.sort((a,b)=>sort==='speed'?b.speed-a.speed:sort==='delay'?((a.ok&&a.x.ms)||Infinity)-((b.ok&&b.x.ms)||Infinity):hosts.indexOf(a.host)-hosts.indexOf(b.host)||Number(!!a.via)-Number(!!b.via)||hosts.indexOf(a.via)-hosts.indexOf(b.via))
  const pick=list.find(p=>p.id===meshPick)||list.slice().sort((a,b)=>rank(a)-rank(b))[0]
+ drawSegments(s.mesh,r,pick)
  const ready=rows.filter(p=>p.ok).length,measured=rows.filter(p=>!p.external&&(p.ok||p.bad)).length
  const expired=rows.filter(p=>p.status==='已过期').length
  const summary=!hosts.length?'暂无可用节点':!managed?'仅外部 TCP · 检测节点可测握手':expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
@@ -1216,3 +1218,48 @@ async function lanSettings(save){
 }
 $('lanOpen').onclick=()=>lanSettings(false)
 $('lanSave').onclick=()=>lanSettings(true)
+
+function selectedSegments(mesh,r,p){
+ const links=mesh.links?.links
+ if(!links||!p||p.external)return []
+ const target=r.direct?meshDestination(r):''
+ const legs=[['入口','local',p.host],['节点间',p.host,p.via],['末段',p.via||p.host,target]]
+ return legs.map(([label,from,to])=>({label,edge:links.find(x=>x.from===from&&x.to===to)})).filter(x=>x.edge)
+}
+function lossCounts(x,direction){
+ return [direction===2?x.arrived:x.sent,direction===1?x.arrived:x.returned]
+}
+function lossText(x,direction){
+ const [total,ok]=lossCounts(x,direction)
+ return total?((total-ok)*100/total).toFixed(1)+'%':'无样本'
+}
+let segmentReport=''
+function drawSegments(mesh,r,p){
+ const panel=$('segmentPanel'),report=mesh.links
+ panel.hidden=false
+ $('copySegments').disabled=!report
+ $('segmentStatus').textContent=report?' · '+report.links.length+' 条 · '+clock(report.at*1000)+(mesh.linksFresh?'':' · 已过期'):' · 尚未测量'
+ if(!report){
+  $('segmentRows').replaceChildren()
+  $('segmentHelp').textContent='请在本机项目目录运行 python3 scripts/measure-links.py。此检测需要已有 SSH 管理清单。'
+  return
+ }
+ const direction=$('segmentMetric').selectedIndex,scope=$('segmentScope').selectedIndex
+ const rows=scope===1?selectedSegments(mesh,r,p).map(x=>x.edge):report.links.filter(x=>!scope||x.returned<x.sent)
+ const label=x=>x==='local'?'本机':x
+ const lines=[new Date(report.at*1000).toLocaleString()+' · '+(report.interface||'系统路由')+' · '+(mesh.linksFresh?'有效':'已过期'),'链路\t发出\t到达\t返回\t往返丢包\t去程丢包\t回程未返回\tRTT 中位数']
+ const html=rows.map(x=>{
+  const [total,ok]=lossCounts(x,direction)
+  const path=label(x.from)+' → '+x.to,ms=x.returned?meshMS(x.medianMS):'—'
+  lines.push([path,x.sent,x.arrived,x.returned,...[0,1,2].map(d=>lossText(x,d)),ms].join('\t'))
+  const level=total&&ok/total<=.5?'bad':total&&ok===total?'good':''
+  return '<div class="segmentRow"><b>'+esc(path)+'</b><span>'+x.sent+' 发 · '+x.arrived+' 到 · '+x.returned+' 回</span><span>RTT '+ms+'</span>'+chip(lossText(x,direction),level)+'</div>'
+ }).join('')
+ segmentReport=lines.join('\n')
+ patchHTML($('segmentRows'),html||'<p>当前范围没有样本</p>')
+ $('segmentHelp').textContent=(mesh.linksFresh?'10 分钟内参与 UDP 自动选路。':'样本已过期，不参与选路。')+'临时端口 · '+(report.interface||'系统路由')+' · RTT 为往返中位数。节点间走 TCP/TLS，此段 UDP 结果仅供参考。回程分母为到达数。'
+}
+for(const id of ['segmentMetric','segmentScope'])$(id).onchange=()=>{meshCache='';drawMesh(state)}
+$('copySegments').onclick=async()=>{
+ try{await navigator.clipboard.writeText(segmentReport);$('segmentHelp').textContent='当前范围的明细已复制'}catch{$('segmentHelp').textContent='剪贴板不可用，请手动复制'}
+}

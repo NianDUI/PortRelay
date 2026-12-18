@@ -63,6 +63,29 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   meshDestination({alternate:'192.0.2.1:123',serverRoute:'test'}),
   meshDestination({serverRoute:'backend'}),meshDestination({name:'route'})
  ]),['2001:db8::1','192.0.2.1','backend','route'])
+ await p.evaluate(()=>{
+  meshPick=meshID('192.0.2.2','')
+  state.mesh.linksFresh=true
+  state.mesh.links={at:Date.now()/1000,interface:'en0',links:[
+   {from:'local',to:'192.0.2.2',sent:24,arrived:12,returned:9,medianMS:17},
+   {from:'192.0.2.2',to:'198.100.200.101',sent:24,arrived:0,returned:0,medianMS:0},
+   {from:'local',to:'198.100.200.101',sent:24,arrived:24,returned:24,medianMS:7}
+  ]}
+  drawMesh(state)
+ })
+ await p.locator('#segmentPanel summary').click()
+ const rows=p.locator('#segmentRows .segmentRow')
+ assert.equal(await rows.count(),3)
+ await p.locator('#segmentScope').selectOption({index:1})
+ assert.equal(await rows.count(),2)
+ for(const [index,loss] of ['62.5%','50.0%','25.0%'].entries()){
+  await p.locator('#segmentMetric').selectOption({index})
+  assert((await rows.first().innerText()).includes(loss))
+ }
+ assert((await rows.last().innerText()).includes('无样本'))
+ await p.evaluate(()=>{state.mesh.linksFresh=false;drawMesh(state)})
+ assert((await p.locator('#segmentStatus').innerText()).includes('已过期'))
+ assert(await p.evaluate(()=>$('segmentPanel').open&&document.documentElement.scrollWidth<=innerWidth))
  assert.deepEqual(errors,[])
  console.log('External TCP topology passed')
  }finally{await browser.close()}
