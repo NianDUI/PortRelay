@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -24,12 +26,24 @@ func tcpTestListener(t *testing.T) net.Listener {
 	return l
 }
 
-func dualEcho(t *testing.T) string {
-	l := tcpTestListener(t)
-	u, e := net.ListenPacket("udp4", l.Addr().String())
-	if e != nil {
-		t.Fatal(e)
+// An ephemeral TCP port may already be occupied in the UDP namespace.
+func dualTestListener[T any](t *testing.T, bind func(string) (T, error)) (net.Listener, T) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		l := tcpTestListener(t)
+		u, err := bind(l.Addr().String())
+		if err == nil {
+			return l, u
+		}
+		l.Close()
+		if attempt >= 15 || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
 	}
+}
+
+func dualEcho(t *testing.T) string {
+	l, u := dualTestListener(t, func(addr string) (net.PacketConn, error) { return net.ListenPacket("udp4", addr) })
 	t.Cleanup(func() { u.Close() })
 	go func() {
 		for {
@@ -74,15 +88,15 @@ func testRelay(t *testing.T, dir, target string, quicEnabled bool) relay {
 	}
 	cfg.NextProtos = []string{udpALPN}
 	c := config{Routes: []route{{Name: "echo", Target: target, Protocol: "both"}, {Name: "tcp", Target: target}, {Name: "udp", Target: target, Protocol: "udp"}}}
-	l := tcpTestListener(t)
-	port := l.Addr().(*net.TCPAddr).Port
+	var l net.Listener
 	if quicEnabled {
-		q, e := startQUIC(t.Context(), l.Addr().String(), c, cfg, nil)
-		if e != nil {
-			t.Fatal(e)
-		}
+		var q *quicServer
+		l, q = dualTestListener(t, func(addr string) (*quicServer, error) { return startQUIC(t.Context(), addr, c, cfg, nil) })
 		t.Cleanup(func() { q.Close() })
+	} else {
+		l = tcpTestListener(t)
 	}
+	port := l.Addr().(*net.TCPAddr).Port
 	go func() {
 		for {
 			conn, e := l.Accept()

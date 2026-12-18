@@ -120,11 +120,12 @@ type relay struct {
 	Route     string `json:"route,omitempty"`
 	Interface string `json:"interface,omitempty"`
 
-	Control  int     `json:"control,omitempty"`
-	Disabled bool    `json:"disabled,omitempty"`
-	Host     string  `json:"host"`
-	Ports    []int   `json:"ports"`
-	Mbps     float64 `json:"mbps"`
+	ControlBackup int     `json:"controlBackup,omitempty"`
+	Control       int     `json:"control,omitempty"`
+	Disabled      bool    `json:"disabled,omitempty"`
+	Host          string  `json:"host"`
+	Ports         []int   `json:"ports"`
+	Mbps          float64 `json:"mbps"`
 }
 type pool struct {
 	quicRetry atomic.Int64
@@ -196,6 +197,9 @@ func (c *config) validateClient() error {
 			}
 		} else if n.Type != "" && n.Type != "portrelay" {
 			return fmt.Errorf("中转类型无效")
+		}
+		if !validBackup(n.Control, n.ControlBackup, n.Ports) {
+			return fmt.Errorf("%s 备用控制端口需配置主端口且不能与主端口或数据端口重复", n.Host)
 		}
 		if strings.TrimSpace(n.Host) == "" || seen[n.Host] || !validRange(n.Ports, n.Control) || n.Mbps < 0 {
 			return fmt.Errorf("请检查中转地址、端口范围（动态最多 1000，静态最多 64，控制端口需在范围外）、带宽和重复节点")

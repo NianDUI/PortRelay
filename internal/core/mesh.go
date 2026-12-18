@@ -31,6 +31,8 @@ const meshProbeBytes = 512 << 10
 const maxExits = 3
 
 type candidate struct {
+	ControlBackup int `json:"controlBackup,omitempty"`
+
 	Ports []int `json:"ports,omitempty"`
 	Host  string
 	Port  int
@@ -76,6 +78,8 @@ func readNodeCert(dir, host string, pool *x509.CertPool) []byte {
 }
 
 type meshExit struct {
+	backup     int
+	cert       []byte
 	ports      []int
 	host, addr string
 	token      []byte
@@ -434,7 +438,7 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 	for _, n := range q.Exits {
 		ip := net.ParseIP(n.Host)
 		id := sha256.Sum256(n.Cert)
-		if seenCert[id] || ip == nil || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) || n.Port < 1 || n.Port > 65535 || seen[ip.String()] || bytes.Equal(m.cert.Certificate[0], n.Cert) {
+		if seenCert[id] || ip == nil || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) || n.Port < 1 || n.Port > 65535 || !validBackup(n.Port, n.ControlBackup, n.Ports) || seen[ip.String()] || bytes.Equal(m.cert.Certificate[0], n.Cert) {
 			continue
 		}
 		if !m.verifyGrant(q.Signer, grant(m.cert.Certificate[0], n.Cert, q), n.Token) {
@@ -449,19 +453,20 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 		seen[ip.String()] = true
 		seenCert[id] = true
 		cfg := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: "server.portrelay", Certificates: []tls.Certificate{m.cert}, RootCAs: roots, NextProtos: []string{exitALPN}}
-		list = append(list, meshExit{ports: n.Ports, host: n.Host, addr: net.JoinHostPort(n.Host, fmt.Sprint(n.Port)), cfg: cfg, token: n.Token})
+		list = append(list, meshExit{backup: n.ControlBackup, cert: n.Cert, ports: n.Ports, host: n.Host, addr: net.JoinHostPort(n.Host, fmt.Sprint(n.Port)), cfg: cfg, token: n.Token})
 	}
 	if strings.HasPrefix(q.Route, downloadPrefix) {
 		return list
 	}
+	now := time.Now().Unix()
+	bad := m.hub.unhealthyExits(list, now)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := time.Now().Unix()
 	// Compare capacity only where the direct path is measured or unavailable.
 	direct := m.stat(q.Route, "")
 	compare := q.Large && (direct.capacity(now) > 0 || direct.Error != "")
 	sort.SliceStable(list, func(i, j int) bool {
-		return m.stat(q.Route, list[i].host).cost(now, compare) < m.stat(q.Route, list[j].host).cost(now, compare)
+		return peerCost(m.stat(q.Route, list[i].host), now, compare, bad[list[i].host]) < peerCost(m.stat(q.Route, list[j].host), now, compare, bad[list[j].host])
 	})
 	m.preferRecent(q.Route, list, now, compare)
 	return list
@@ -612,7 +617,7 @@ func (r *routeState) meshQuery(host string, large bool) meshRequest {
 			q.entryPin = p.pin
 		}
 		if p.Host != host && p.Type != "tcp" && p.Control != 0 && len(p.pin) > 0 && p.client.capability.Load() >= 0 {
-			q.Exits = append(q.Exits, candidate{Ports: p.Ports, Host: p.Host, Port: p.Control, Cert: p.pin})
+			q.Exits = append(q.Exits, candidate{ControlBackup: p.ControlBackup, Ports: p.Ports, Host: p.Host, Port: p.Control, Cert: p.pin})
 		}
 	}
 	if len(q.Exits) > maxExits {
@@ -625,7 +630,7 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 	cfg := c.cfg.Clone()
 	cfg.NextProtos = []string{meshALPN}
 	var reply meshReply
-	conn, err := c.dialControl(ctx, c.endpoints[index], cfg, c.dialer.Timeout)
+	conn, err := c.controlTLS(ctx, c.endpoints[index], c.probeBackup, cfg, c.dialer.Timeout)
 	if err != nil {
 		return nil, reply, err
 	}

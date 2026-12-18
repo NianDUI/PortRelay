@@ -345,9 +345,11 @@ function receiveState(s){
  $('live').textContent=s.forwarding===false?'转发已关闭':'核心运行中';$('live').className=s.forwarding===false?'off':''
  keepPosition(()=>dashboard(s))
 }
+let remoteTarget='',remoteTimer,remoteController,remoteNonce='',permissionBusy=false
 let fallbackTimer=null,pageAway=false
 function suspended(){return window.relaySuspended||document.hidden||pageAway}
 function suspendStream(){
+ closeRemote()
  stopMesh()
  clearInterval(fallbackTimer);fallbackTimer=null
  stream?.close();stream=null;streamReady=false;previousFrame=null;flowRead++
@@ -360,6 +362,7 @@ window.setRelayVisible=visible=>{
 }
 function subscribe(){
  if(view!=='topology')stopMesh()
+ if(view!=='devices')closeRemote()
  const wantFlows=view==='flows'&&!paused
  if(suspended()){suspendStream();return}
  if(fallbackTimer===null)fallbackTimer=setInterval(checkStream,2000)
@@ -713,7 +716,17 @@ function meshDetail(p,s,r){
  (segmentInfo?'<span>'+esc('UDP 往返丢包 · '+segmentInfo)+'</span>':'')+health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
 }
+function drawPeerHealth(data){
+ const rows=(data||[]).filter(v=>v.Attempts>0&&v.At*1000>Date.now()-300000)
+ $('peerHealth').hidden=!rows.length
+ patchHTML($('peerHealthRows'),rows.map(v=>{
+  const status=v.Failures?'连续失败 '+Number(v.Failures)+' 次':meshMS(v.MS)
+  const jitter=v.Success>1?' · 抖动 '+meshMS(v.Jitter):''
+  return '<div><b>'+esc(v.From)+' → '+esc(v.To)+'</b><span>'+esc(status+jitter)+'</span><span>成功 '+Number(v.Success)+' / '+Number(v.Attempts)+' · '+clock(v.At*1000)+'</span></div>'
+ }).join(''))
+}
 function drawMesh(s){
+ drawPeerHealth(s.mesh?.peerHealth)
  const select=$('meshRoute'),old=select.value
  patchHTML(select,s.config.routes.map(r=>'<option value="'+esc(r.listen)+'">'+esc(r.name)+'</option>').join(''))
  if([...select.options].some(o=>o.value===old))select.value=old
@@ -846,6 +859,7 @@ function drawDevices(d){
  if(syncInfo?.key===key)return
  syncInfo={...d,key}
  const admin=d.Owner,paired=d.Enabled&&!d.Pending
+ drawPermissions(d,paired,admin)
  if(paired&&$('updates').hidden){setTimeout(()=>refreshWeb(),500);scheduleRelease()}
  $('updates').hidden=!paired
  $('joinBox').hidden=d.Enabled
@@ -862,7 +876,7 @@ function drawDevices(d){
  (d.ID?'<p>本机指纹 · <code>'+esc(d.ID.slice(0,16))+'</code></p>':'')+
  (d.Replicas?.length?'<p>只读副本 · '+esc(d.Replicas.join(' · '))+'</p>':'')+
  '<p>'+esc(d.Message||'请在管理设备上生成一次性配对码')+'</p>')
- patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
+ patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
  let html=''
  if(d.Conflict)html+='<section><h3>选择保留的版本</h3>'+configPreview(d.Preview)+'<div class="tools">'+syncButton('download','使用共享版本')+(d.Writer?syncButton('push','发布本机版本'):'')+'</div></section>'
  const devices=(d.Devices||[]).sort((a,b)=>Number(b.Pending)-Number(a.Pending)||a.ID.localeCompare(b.ID))
@@ -876,7 +890,7 @@ function drawDevices(d){
  const alias=x.Alias?'<p>设备名称 · '+esc(x.Name)+'</p>':''
  const details=deviceDetails(x)+'<p>最近在线 · '+deviceDate(seen)+'<br>最近同步 · '+deviceDate(x.LastSync)+'</p>'
  const edit=d.SupportsDeviceNames&&!x.Pending?syncButton('alias',x.Alias?'修改备注':'设置备注',args):''
- return '<div class="deviceLine"><div class="row"><b>'+esc(x.Alias||x.Name||x.OS)+'</b><div class="deviceBadges">'+(!x.Pending?chip(online,online==='在线'?'good':''):'')+chip(status,x.Pending?'blue':'good')+'</div></div>'+alias+details+'<p>指纹 · <code>'+esc(x.ID.slice(0,16))+'</code></p>'+configPreview(x.Proposal)+'<div class="tools">'+edit+(x.Pending?syncButton('approve','批准 · 后续只读',args)+syncButton('approve','批准 · 双向同步',args+' data-writer="1"'):'')+syncButton('revoke',x.Pending?'拒绝':'撤销授权',args+' class="remove"')+'</div></div>'
+ return '<div class="deviceLine"><div class="row"><b>'+esc(x.Alias||x.Name||x.OS)+'</b><div class="deviceBadges">'+(!x.Pending?chip(online,online==='在线'?'good':''):'')+chip(status,x.Pending?'blue':'good')+'</div></div>'+alias+details+'<p>指纹 · <code>'+esc(x.ID.slice(0,16))+'</code></p>'+configPreview(x.Proposal)+'<div class="tools">'+edit+(!x.Pending?syncButton('remoteView','运行状态',args):'')+(x.Pending?syncButton('approve','批准 · 后续只读',args)+syncButton('approve','批准 · 双向同步',args+' data-writer="1"'):'')+syncButton('revoke',x.Pending?'拒绝':'撤销授权',args+' class="remove"')+'</div></div>'
  }).join('')||'<p>暂无其他设备</p>')+'</section>'
  html+='<section><h3>共享版本</h3>'+(d.History||[]).map(v=>'<div class="row deviceLine"><span>v'+v.Version+' · '+esc(v.Author)+'<p>'+esc(new Date(v.At*1000).toLocaleString())+'</p></span>'+(v.Version===d.Remote?chip('当前版本','good'):syncButton('rollback','恢复','data-version="'+v.Version+'"'))+'</div>').join('')+'</section>'
  }
@@ -923,6 +937,7 @@ $('devices').onclick=async e=>{
  const b=e.target.closest('button[data-sync]')
  if(!b||syncWorking)return
  const {sync:action,id,version,writer}=b.dataset
+ if(action==='remoteView'){showRemote(id);return}
  if(action==='rename'||action==='alias'){editName(action,id);return}
  const x={Action:action,ID:id,Writer:!!writer,Version:Number(version||0),Base:syncInfo?.Remote||0}
  if(action==='join'||action==='setup')x.Name=$('deviceName').value
@@ -933,6 +948,11 @@ $('devices').onclick=async e=>{
  if(warnings[action]&&!confirm(warnings[action]))return
  syncWorking=true;$('syncFeedback').textContent='处理中…';b.disabled=true
  try{
+ if(action==='refreshNodes'){
+  const plan=await remoteAPI({Action:'previewNodes',Base:x.Base})
+  if(!confirm('将按已同步的配置更新名单。只读副本可读取共享配置和设备名单，并参与节点间检测。移除副本不会删除已保存的副本数据。\n\n'+plan.preview))return
+  x.Code=plan.code
+ }
  const resp=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(x)})
  if(!resp.ok)throw Error(await resp.text())
  const result=await resp.json()
@@ -1303,3 +1323,102 @@ for(const action of ['lanPublish','lanDiscover','lanWithdraw'])$(action).onclick
  }catch(e){msg.textContent=e.message}
  finally{for(const b of ['lanPublish','lanDiscover','lanWithdraw'])$(b).disabled=false}
 }
+
+async function remoteAPI(data,signal){
+ const r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(data),signal})
+ if(!r.ok)throw Error((await r.text()).trim())
+ return r.json()
+}
+function closeRemote(){
+ clearTimeout(remoteTimer)
+ remoteController?.abort()
+ remoteTarget=''
+ $('remotePanel').hidden=true
+ $('remoteTools').hidden=true
+ $('remoteBody').replaceChildren()
+}
+$('remoteClose').onclick=closeRemote
+function drawPermissions(d,paired,admin){
+ $('remotePermissions').hidden=!paired||admin
+ if(!permissionBusy)$('remoteLevel').value=d.RemoteLevel||''
+ const pending=d.RemotePending
+ remoteNonce=pending?.Nonce||''
+ $('remotePending').hidden=!pending
+ $('remoteQuestion').textContent=pending?(pending.Kind==='restart'?'管理设备请求重启核心，现有连接将断开。':'管理设备请求下载并校验更新，安装需在本机完成。')+' 有效至 '+clock(pending.Until*1000):''
+ $('remoteResult').textContent=d.RemoteResult||''
+ if(remoteTarget&&(!admin||!d.Devices?.some(v=>v.ID===remoteTarget&&!v.Pending)))closeRemote()
+}
+async function permissionAction(data){
+ if(permissionBusy)return
+ permissionBusy=true
+ for(const id of ['remoteLevel','remoteAccept','remoteReject'])$(id).disabled=true
+ try{
+  const result=await remoteAPI(data)
+  if(result?.file){
+   showRelease(result)
+   $('updates').scrollIntoView({block:'nearest'})
+  }
+  $('syncFeedback').textContent=''
+ }catch(e){$('syncFeedback').textContent=e.message}
+ finally{
+  permissionBusy=false
+  for(const id of ['remoteLevel','remoteAccept','remoteReject'])$(id).disabled=false
+  syncInfo=null
+  const r=await fetch('/api/sync')
+  if(r.ok)drawDevices(await r.json())
+ }
+}
+$('remoteLevel').onchange=e=>{
+ const level=e.target.value
+ if(level&&!confirm('允许管理设备查看运行摘要'+(level==='diagnostics'?'并发起诊断和测速，可能消耗移动数据':'')+'？')){e.target.value=syncInfo?.RemoteLevel||'';return}
+ permissionAction({Action:'remoteLevel',Direction:level})
+}
+for(const id of ['remoteAccept','remoteReject'])$(id).onclick=()=>permissionAction({Action:'remoteConfirm',Code:remoteNonce,Allow:id==='remoteAccept'})
+function drawRemoteSnapshot(x){
+ const power=x.Power
+ const stats=[x.Forwarding?'转发开启':'转发已暂停','运行 '+elapsed(x.Uptime),x.Count+' 个连接',power?power.Transport+' · 电量 '+power.Level+'%'+(power.Charging?' · 充电中':''):'',x.Testing?'测速中':'',x.Checking?'诊断中':'',x.Result].filter(Boolean)
+ const flow=v=>'<div class="remoteLine"><span>'+esc([v.Name,v.Protocol,v.Line].filter(Boolean).join(' · '))+'</span><span>'+esc([v.Status==='failed'?'失败':'',elapsed(v.Seconds),'↓ '+size(v.Download),'↑ '+size(v.Upload)].filter(Boolean).join(' · '))+'</span></div>'
+ const group=(title,rows,render)=>'<h4>'+title+'</h4>'+(rows?.map(render).join('')||'<p>暂无记录</p>')
+ const node=v=>'<div class="remoteLine"><span>'+esc(v.Host)+'</span><span>'+esc([v.State,v.MS>0?v.MS+' ms':'',v.SpeedAt?mb(v.Mbps)+' · '+deviceDate(v.SpeedAt):'',v.Sent?'UDP '+v.Received+'/'+v.Sent+' · '+deviceDate(v.Tested):''].filter(Boolean).join(' · '))+'</span></div>'
+ $('remoteTools').hidden=x.Level!=='diagnostics'
+ patchHTML($('remoteBody'),'<p>'+esc(stats.join(' · '))+'</p><b>↓ '+size(x.DownRate)+'/s　↑ '+size(x.UpRate)+'/s</b><p>累计下载 '+size(x.Download)+' · 上传 '+size(x.Upload)+'</p>'+group('节点质量',x.Nodes,node)+group('活跃连接 · 最多 40 条',x.Connections,flow)+group('连接日志 · 最近 20 条',x.Log,flow))
+}
+function showRemote(id){
+ closeRemote()
+ const d=syncInfo?.Devices?.find(v=>v.ID===id)
+ if(!d)return
+ remoteTarget=id
+ $('remotePanel').hidden=false
+ $('remoteTitle').textContent=d.Alias||d.Name||'远程设备'
+ $('remoteNote').textContent='正在读取运行摘要…'
+ $('remotePanel').scrollIntoView({block:'nearest'})
+ refreshRemote()
+}
+async function refreshRemote(kind=''){
+ const id=remoteTarget
+ if(!id||view!=='devices'||suspended())return
+ clearTimeout(remoteTimer)
+ remoteController?.abort()
+ const c=remoteController=new AbortController()
+ const timeout=setTimeout(()=>c.abort(),18000)
+ try{
+  const res=await remoteAPI({Action:kind?'remoteAsk':'remoteView',Direction:kind,ID:id},c.signal)
+  if(c!==remoteController||id!==remoteTarget)return
+  const data=JSON.parse(res.snapshot)
+  $('remoteNote').textContent=(kind?'请求已发送 · ':'')+'采样 '+deviceDate(data.At)+' · 每 5 秒刷新'
+  drawRemoteSnapshot(data)
+ }catch(e){
+  if(c!==remoteController||id!==remoteTarget)return
+  $('remoteNote').textContent=e.message
+  $('remoteTools').hidden=true
+  $('remoteBody').replaceChildren()
+ }finally{
+  clearTimeout(timeout)
+  if(c===remoteController&&id===remoteTarget)remoteTimer=setTimeout(()=>refreshRemote(),5000)
+ }
+}
+$('remoteTools').onclick=e=>{
+ const kind=e.target.closest('[data-remote]')?.dataset.remote
+ if(kind&&confirm(({diagnose:'发起网络诊断？',speed:'在对端运行测速？可能消耗移动数据。',restart:'请求对端确认重启？',update:'请求对端确认下载更新？'})[kind]))refreshRemote(kind)
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&remoteTarget)refreshRemote()})

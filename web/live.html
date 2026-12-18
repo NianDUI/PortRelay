@@ -43,6 +43,9 @@
   <p id="segmentHelp"></p>
  </details>
  <p id="meshNotice" role="status"></p><div id="meshPaths"></div>
+ <details id="peerHealth" hidden><summary>节点间控制连接</summary>
+ <p class="netHint">由已登记的节点独立检测。耗时包含 TCP 建连、TLS 握手及状态交换。连续失败会降低新连接的选路优先级，活跃路径和近期成功的路径不受影响。</p>
+ <div id="peerHealthRows"></div></details>
  <p>路径检测仅连接已配置目标。每条节点间链路最多下载 512 KiB 测试数据。耗时包含建连，节点间带宽不代表目标端的可用带宽。外部 TCP 不参加互联。</p>
 </div>
 <div id="devices" hidden>
@@ -63,6 +66,20 @@
  <div class="tools"><button id="scanPair" hidden>扫描二维码</button><button class="primary" data-sync="join">申请配对</button></div>
  <details id="newCenter"><summary>用现有管理身份初始化配置中心</summary><select id="syncHost"></select><button data-sync="setup">初始化并发布</button></details></section>
  <section id="updates" hidden><div class="row"><h3 id="webVersionHeading">页面热更新</h3><div class="tools"><button id="checkWeb">检查并刷新页面</button><button id="resetWeb">恢复内置页面</button></div></div><p id="webStatus" role="status">打开时自动检查，页面更新无需安装应用</p><div class="row"><h3>程序更新</h3><button id="checkRelease">检查更新</button></div><p id="releaseStatus" role="status" style="white-space:pre-line"></p><div class="tools"><button id="upgradeCore" hidden>切换核心</button><button id="rollbackCore" hidden>切回上一核心</button><button id="rollbackRules" hidden>切回上一策略</button><button id="getRelease" hidden>下载并校验</button><a id="openRelease" hidden>打开安装包</a></div></section>
+ <section id="remotePermissions" hidden>
+ <h3>本机远程管理</h3>
+ <p>仅配置中心的管理设备可查看。共享内容包含网络类型、电量、运行时间、流量、节点地址、映射名称、当前连接和最近断开记录。摘要经主节点转发，停止上报后最多 100 秒失效。</p>
+ <label>允许的操作<select id="remoteLevel"><option value="">关闭共享</option><option value="status">仅查看运行状态</option><option value="diagnostics">查看状态、发起诊断和测速</option></select></label>
+ <p>测速会消耗流量。重启和更新请求需在本机确认。</p>
+ <p id="remoteResult" role="status"></p>
+ <div id="remotePending" hidden><b id="remoteQuestion"></b><div class="tools"><button id="remoteAccept">允许一次</button><button id="remoteReject">拒绝</button></div></div>
+ </section>
+ <section id="remotePanel" hidden>
+ <div class="row"><h3 id="remoteTitle"></h3><button id="remoteClose">关闭</button></div>
+ <p id="remoteNote" role="status"></p>
+ <div class="tools" id="remoteTools" hidden><button data-remote="diagnose">网络诊断</button><button data-remote="speed">测速</button><button data-remote="restart">请求重启核心</button><button data-remote="update">请求更新</button></div>
+ <div id="remoteBody"></div>
+ </section>
  <div id="syncRecords"></div>
 </div>
 <dialog id="releaseNotice" aria-labelledby="noticeTitle" aria-describedby="noticeText">

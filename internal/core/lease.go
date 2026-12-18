@@ -141,7 +141,7 @@ func (l *lease) acquireFor(c *client, ctx context.Context, probePort bool) (*cli
 	if limit <= 0 {
 		limit = timeout
 	}
-	conn, err := c.dialControl(ctx, net.JoinHostPort(l.node.Host, strconv.Itoa(l.node.Control)), cfg, limit)
+	conn, err := c.controlTLS(ctx, net.JoinHostPort(l.node.Host, strconv.Itoa(l.node.Control)), l.node.ControlBackup, cfg, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -225,15 +225,21 @@ func (l *lease) run(c *client, interval time.Duration) {
 		}
 	}
 }
-func (l *lease) status() (string, string) {
+func (l *lease) status() (string, string, int) {
 	if !l.TryLock() {
-		return "分配中", ""
+		return "分配中", "", 0
 	}
 	defer l.Unlock()
 	if l.selected != nil {
-		return l.selected.endpoints[0], l.lastError
+		var port int
+		if l.control != nil {
+			if addr, ok := l.control.RemoteAddr().(*net.TCPAddr); ok {
+				port = addr.Port
+			}
+		}
+		return l.selected.endpoints[0], l.lastError, port
 	}
-	return "", l.lastError
+	return "", l.lastError, 0
 }
 
 func (l *lease) bondClient(ctx context.Context, c *client) (*client, error) {

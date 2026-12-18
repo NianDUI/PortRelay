@@ -28,9 +28,10 @@ const syncALPN = "portrelay-sync/1"
 const maxSync = 4 << 20
 
 type syncNode struct {
-	Host    string
-	Control int
-	Cert    []byte
+	ControlBackup int `json:",omitempty"`
+	Host          string
+	Control       int
+	Cert          []byte
 }
 type profile struct {
 	Config config
@@ -61,7 +62,9 @@ type registry struct {
 	Paths    map[string]map[string][]pathStat
 }
 type syncReq struct {
-	Card lanCard
+	Snapshot *remoteSnapshot `json:",omitempty"`
+	Kind     string          `json:",omitempty"`
+	Card     lanCard
 	deviceReport
 	Platform, Hash, BuildLabel string
 	Offset                     int64
@@ -74,6 +77,11 @@ type syncReq struct {
 	Paths                      map[string]map[string][]pathStat
 }
 type syncResp struct {
+	HealthOK               bool            `json:",omitempty"`
+	Samples                []peerSample    `json:",omitempty"`
+	Health                 []peerView      `json:",omitempty"`
+	Snapshot               *remoteSnapshot `json:",omitempty"`
+	Request                *remoteRequest  `json:",omitempty"`
 	Cards                  []lanCard
 	BuildLabel             string
 	Manifest, Block        []byte
@@ -89,19 +97,22 @@ type syncResp struct {
 	LastSeen               map[string]int64
 }
 type syncHub struct {
+	health  peerTable
+	remote  map[string]*remoteSlot
 	cards   map[string]lanCard
 	reports map[string]deviceReport
 	builds  map[string]string
 	sync.Mutex
-	path        string
-	owner, self []byte
-	cert        tls.Certificate
-	data        registry
-	seen        map[string]int64
-	invite      string
-	until       int64
-	changed     chan struct{}
-	lastReplica time.Time
+	path         string
+	owner, self  []byte
+	cert         tls.Certificate
+	data         registry
+	seen         map[string]int64
+	invite       string
+	until        int64
+	changed      chan struct{}
+	lastReplica  time.Time
+	mirrorCancel context.CancelFunc
 }
 
 func fingerprint(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
@@ -166,7 +177,9 @@ func exchange(ctx context.Context, n syncNode, cert tls.Certificate, q syncReq) 
 	if err = configureDialer(d, "auto"); err != nil {
 		return reply, err
 	}
-	conn, err := (&tls.Dialer{NetDialer: d, Config: cfg}).DialContext(ctx, "tcp", net.JoinHostPort(n.Host, strconv.Itoa(n.Control)))
+	conn, err := dialWithBackup(ctx, net.JoinHostPort(n.Host, strconv.Itoa(n.Control)), n.ControlBackup, d.Timeout, func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&tls.Dialer{NetDialer: d, Config: cfg}).DialContext(ctx, "tcp", addr)
+	})
 	if err != nil {
 		return reply, err
 	}
@@ -263,17 +276,38 @@ func (h *syncHub) serve(conn *tls.Conn) {
 		}
 		return
 	}
+	var slot *remoteSlot
+	var wake chan struct{}
+	delay := 42 * time.Second
+	id := fingerprint(raw)
+	if q.Op == "watch" && h.allowed(raw, q.Op) && h.primary() {
+		slot = h.receiveStatus(id, q.Snapshot, time.Now().Unix())
+		if slot != nil {
+			wake = slot.wake
+			if slot.liveUntil > time.Now().Unix() {
+				delay = 3 * time.Second
+			}
+			if slot.request != nil {
+				delay = 0
+			}
+		}
+	}
 	if (q.Op == "watch" || q.Op == "mirror") && q.Sequence == h.data.Sequence && q.Sequence > 0 && h.allowed(raw, q.Op) {
 		change := h.changed
 		h.seen[fingerprint(raw)] = time.Now().Unix()
 		h.Unlock()
 		select {
 		case <-change:
-		case <-time.After(42 * time.Second):
+		case <-wake:
+		case <-time.After(delay):
 		}
 		h.Lock()
 	}
 	reply, err := h.handle(raw, q)
+	if err == nil && slot != nil && h.remote[id] == slot && (slot.wake == wake || slot.wake == nil) && slot.request != nil && slot.request.Until > time.Now().Unix() {
+		reply.Request = slot.request
+		slot.request = nil
+	}
 	if err != nil {
 		reply = syncResp{Error: err.Error()}
 	}
@@ -317,6 +351,9 @@ func (h *syncHub) commit(next registry) error {
 	if e = save(h.path, next); e != nil {
 		return e
 	}
+	if !sameNodes(h.data.Nodes, next.Nodes) {
+		h.health = nil
+	}
 	h.data = next
 	close(h.changed)
 	h.changed = make(chan struct{})
@@ -344,6 +381,9 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	id := fingerprint(raw)
 	owner := bytes.Equal(raw, h.owner) && certValid(raw, false)
 	now := time.Now().Unix()
+	if q.Op == "peerHealth" {
+		return h.peerReply(raw, now)
+	}
 	if q.Op == "mirror" {
 		if !h.allowed(raw, q.Op) {
 			return out, denied
@@ -375,6 +415,12 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	if !h.primary() && !owner && time.Since(h.lastReplica) > 5*time.Minute {
 		return out, fmt.Errorf("副本授权信息过期")
 	}
+	if q.Op == "remoteView" || q.Op == "remoteAsk" {
+		if !owner || !h.primary() {
+			return out, denied
+		}
+		return h.remoteOwner(q, now)
+	}
 	if q.Op == "lanPublish" || q.Op == "lanWithdraw" || q.Op == "lanDiscover" {
 		return h.directory(id, q, now)
 	}
@@ -395,6 +441,9 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		}
 	}
 	h.seen[id] = now
+	if q.Op == "pull" || q.Op == "watch" {
+		out.Health = h.healthView(now)
+	}
 	out.Owner = owner
 	out.Writer = owner || dev.Writer
 	if q.Op == "watch" && q.Sequence == h.data.Sequence {
@@ -442,13 +491,22 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		}
 		conflict := fmt.Errorf("版本冲突，请先比较本地和云端配置")
 		switch q.Op {
+		case "refreshNodes":
+			if !owner || !h.primary() || current.Version == 0 || q.Base != current.Version {
+				return out, conflict
+			}
+			expected, _, err := registrationPlan(current.Profile, next.Nodes[0])
+			if err != nil || !sameNodes(expected, q.Nodes) {
+				return out, fmt.Errorf("共享配置或节点证书不一致，请先同步")
+			}
+			next.Nodes = expected
 		case "setup":
 			if !owner || len(q.Nodes) == 0 || len(q.Nodes) > 32 {
 				return out, denied
 			}
 			found := false
 			for _, n := range q.Nodes {
-				if net.ParseIP(n.Host) == nil || n.Control < 1 || n.Control > 65535 || !certValid(n.Cert, true) {
+				if net.ParseIP(n.Host) == nil || n.Control < 1 || n.Control > 65535 || !validBackup(n.Control, n.ControlBackup, nil) || !certValid(n.Cert, true) {
 					return out, fmt.Errorf("同步节点无效")
 				}
 				if bytes.Equal(n.Cert, h.self) {
@@ -510,6 +568,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 				delete(next.Devices, q.ID)
 				delete(h.seen, q.ID)
 				delete(h.cards, q.ID)
+				delete(h.remote, q.ID)
 				delete(h.reports, q.ID)
 				delete(h.builds, q.ID)
 				break
@@ -567,9 +626,22 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		default:
 			return out, fmt.Errorf("不支持的同步操作")
 		}
-		next.Sequence++
+		replicaSetup := q.Op == "setup" && !bytes.Equal(h.self, next.Nodes[0].Cert)
+		if replicaSetup {
+			// Replica setup carries no authoritative sequence or permissions.
+			// Re-registering the same list must not advance past a revocation.
+			next.Sequence = 0
+		} else {
+			next.Sequence++
+		}
 		if e := h.commit(next); e != nil {
 			return out, e
+		}
+		if replicaSetup {
+			h.lastReplica = time.Time{}
+			if h.mirrorCancel != nil {
+				h.mirrorCancel()
+			}
 		}
 		if q.Op == "pair" {
 			h.invite = ""
@@ -613,18 +685,30 @@ func (h *syncHub) mirrorLoop(ctx context.Context) {
 		if h.lastReplica.IsZero() {
 			seq = 0
 		}
+		changed := h.changed
+		pull, cancel := context.WithCancel(ctx)
+		h.mirrorCancel = cancel
 		h.Unlock()
-		result, e := exchange(ctx, host, h.cert, syncReq{Op: "mirror", Sequence: seq})
+		result, e := exchange(pull, host, h.cert, syncReq{Op: "mirror", Sequence: seq})
+		cancel()
+		h.Lock()
+		h.mirrorCancel = nil
+		if changed != h.changed {
+			// Ignore even a successful old response after local re-registration.
+			h.Unlock()
+			continue
+		}
 		if e == nil {
-			h.Lock()
-			if result.Replica != nil && bytes.Equal(h.data.Nodes[0].Cert, host.Cert) {
+			if result.Replica != nil {
 				e = h.commit(*result.Replica)
+			} else if seq == 0 || result.Sequence != seq {
+				e = fmt.Errorf("未收到完整的主节点授权名单")
 			}
 			if e == nil {
 				h.lastReplica = time.Now()
 			}
-			h.Unlock()
 		}
+		h.Unlock()
 		if e != nil {
 			select {
 			case <-ctx.Done():

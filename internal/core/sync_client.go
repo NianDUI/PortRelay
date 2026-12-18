@@ -21,13 +21,16 @@ import (
 )
 
 type localSync struct {
-	Nodes   []syncNode
-	Version int
-	Digest  string
-	Pending bool
-	Name    string
+	RemoteLevel string `json:",omitempty"`
+	Nodes       []syncNode
+	Version     int
+	Digest      string
+	Pending     bool
+	Name        string
 }
 type syncView struct {
+	RemoteLevel, RemoteResult                          string
+	RemotePending                                      *remoteRequest
 	OS, AppVersion, CoreVersion, SystemName            string
 	SupportsDeviceNames                                bool
 	Enabled, Owner, Writer, Pending, Conflict, Offline bool
@@ -41,6 +44,8 @@ type syncView struct {
 	Replicas                                           []string
 }
 type syncAgent struct {
+	health     []peerView
+	remote     remoteControl
 	systemName string
 	updateMu   sync.Mutex
 	webMu      sync.Mutex
@@ -64,7 +69,7 @@ type invitation struct {
 type syncAction struct {
 	Action, Host, Name, Code, ID, Direction string
 	Version, Base                           int
-	Writer                                  bool
+	Writer, Allow                           bool
 }
 
 func newSyncAgent(m *manager) *syncAgent {
@@ -76,6 +81,7 @@ func newSyncAgent(m *manager) *syncAgent {
 			a.local = localSync{}
 		}
 	}
+	a.remote.level = a.local.RemoteLevel
 	a.view.Name = a.local.Name
 	if a.view.Name == "" {
 		a.view.Name = a.systemName
@@ -92,6 +98,12 @@ func (a *syncAgent) status() syncView {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v := a.view
+	a.remote.expire(time.Now().Unix())
+	v.RemoteLevel = a.remote.level
+	v.RemoteResult = a.remote.result
+	if a.remote.pending != nil {
+		v.RemotePending = a.remote.pending
+	}
 	v.OS = runtime.GOOS
 	v.AppVersion = appVersion()
 	v.CoreVersion = release.CoreVersion
@@ -224,14 +236,22 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 				return e
 			}
 		}
-		next := localSync{Nodes: reply.Nodes, Version: v.Version, Digest: remote, Name: a.local.Name}
+		next := localSync{RemoteLevel: a.local.RemoteLevel, Nodes: reply.Nodes, Version: v.Version, Digest: remote, Name: a.local.Name}
 		if len(next.Nodes) == 0 {
 			return fmt.Errorf("配置中心地址无效")
 		}
-		if next.Version != a.local.Version || a.local.Pending || a.local.Digest != remote || !sameNodes(next.Nodes, a.local.Nodes) {
+		if reply.Owner || a.local.Pending || len(a.local.Nodes) == 0 || !bytes.Equal(a.local.Nodes[0].Cert, next.Nodes[0].Cert) {
+			next.RemoteLevel = ""
+		}
+		if next.RemoteLevel != a.local.RemoteLevel || next.Version != a.local.Version || a.local.Pending || a.local.Digest != remote || !sameNodes(next.Nodes, a.local.Nodes) {
 			if e := save(a.file, next); e != nil {
 				return e
 			}
+		}
+		if next.RemoteLevel != a.local.RemoteLevel {
+			a.mu.Lock()
+			a.remote = remoteControl{}
+			a.mu.Unlock()
 		}
 		a.local = next
 	}
@@ -296,7 +316,7 @@ func (a *syncAgent) setup(ctx context.Context, host string) error {
 		if n.Disabled || n.Control == 0 || len(p.Pins[n.Host]) == 0 {
 			continue
 		}
-		node := syncNode{n.Host, n.Control, p.Pins[n.Host]}
+		node := syncNode{Host: n.Host, Control: n.Control, ControlBackup: n.ControlBackup, Cert: p.Pins[n.Host]}
 		if n.Host == host {
 			nodes = append([]syncNode{node}, nodes...)
 		} else {
@@ -381,12 +401,16 @@ func (a *syncAgent) beginCommand() func() {
 }
 func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string, error) {
 	defer a.beginCommand()()
+	if x.Action == "remoteLevel" {
+		return nil, a.setRemote(x.Direction)
+	}
 	if x.Action == "cancel" && a.local.Pending {
 		if e := os.Remove(a.file); e != nil {
 			return nil, e
 		}
 		a.local = localSync{}
 		a.mu.Lock()
+		a.remote = remoteControl{}
 		a.view = syncView{Name: a.systemName}
 		a.mu.Unlock()
 		return nil, nil
@@ -419,6 +443,8 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	q := syncReq{Op: x.Action, ID: x.ID, Base: x.Base, Version: x.Version, Writer: x.Writer}
 	mode := ""
 	switch x.Action {
+	case "previewNodes", "refreshNodes":
+		return a.refreshNodes(ctx, x)
 	case "lanPublish", "lanWithdraw", "lanDiscover":
 		return a.lanDiscovery(ctx, q)
 	case "rename", "alias":
@@ -515,6 +541,9 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 			q = syncReq{Op: "watch", Sequence: a.seq}
 		}
 	}
+	if q.Op == "watch" && !view.Owner && view.RemoteLevel != "" {
+		q.Snapshot = a.m.remoteSnapshot(view.RemoteLevel, view.RemoteResult)
+	}
 	q.LastSync = view.Last
 	res, err := exchange(ctx, a.local.Nodes[0], a.cert, q)
 	if ctx.Err() != nil {
@@ -532,6 +561,14 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		}
 		a.message(err)
 		return 12 * time.Second
+	}
+	if q.Op == "pull" || q.Op == "watch" {
+		a.mu.Lock()
+		a.health = res.Health
+		a.mu.Unlock()
+	}
+	if q.Snapshot != nil && res.Request != nil {
+		a.remoteResponse(res.Request)
 	}
 	if res.Current == nil && !res.Pending {
 		a.mu.Lock()
@@ -611,6 +648,10 @@ func (a *syncAgent) api(w http.ResponseWriter, r *http.Request) {
 	if x.Action == "pause" || x.Action == "resume" {
 		a.mu.Lock()
 		a.pause = x.Action == "pause"
+		if a.pause && a.remote.pending != nil {
+			a.remote.pending = nil
+			a.remote.result = "同步已暂停，请求已取消"
+		}
 		a.mu.Unlock()
 		a.signal()
 		w.WriteHeader(204)
@@ -618,7 +659,11 @@ func (a *syncAgent) api(w http.ResponseWriter, r *http.Request) {
 	}
 	var res map[string]string
 	var e error
-	if x.Action == "webUpdate" || x.Action == "webReset" {
+	if x.Action == "remoteView" || x.Action == "remoteAsk" {
+		res, e = a.remoteOwnerCall(r.Context(), x)
+	} else if x.Action == "remoteConfirm" {
+		res, e = a.remoteConfirm(r.Context(), x)
+	} else if x.Action == "webUpdate" || x.Action == "webReset" {
 		res, e = a.webUpdate(r.Context(), x.Action == "webReset")
 	} else if x.Action == "rollbackRules" {
 		a.webMu.Lock()

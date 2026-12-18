@@ -326,6 +326,11 @@ func (p *pool) openQUIC(ctx context.Context, addr string) (*quic.Conn, error) {
 	return p.dialProtocol(ctx, addr, quicALPN)
 }
 func (p *pool) dialProtocol(ctx context.Context, addr, protocol string) (*quic.Conn, error) {
+	return dialWithBackup(ctx, addr, p.ControlBackup, timeout, func(ctx context.Context, addr string) (*quic.Conn, error) {
+		return p.dialQUICAddress(ctx, addr, protocol)
+	})
+}
+func (p *pool) dialQUICAddress(ctx context.Context, addr, protocol string) (*quic.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -398,7 +403,7 @@ func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q 
 		tc := p.client.cfg.Clone()
 		tc.NextProtos = []string{udpALPN}
 		d := tls.Dialer{Config: tc, NetDialer: &p.client.dialer}
-		conn, err = d.DialContext(dial, "tcp", addr)
+		conn, err = dialWithBackup(dial, addr, p.ControlBackup, limit, func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp", addr) })
 		if err == nil && conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != udpALPN {
 			conn.Close()
 			return nil, fmt.Errorf("中转不支持 UDP")

@@ -36,8 +36,9 @@ public class Relay extends Service {
     ProcessBuilder builder=new ProcessBuilder(exe.getPath(),cfg.getPath()).directory(dir).redirectErrorStream(true).redirectOutput(new File(dir,"client.log"));
     builder.environment().put("PORTRELAY_MODEL",android.os.Build.MODEL);
     File routes=new File(dir,"networks-local.json");
-    if(networks==null)networks=new NetworkMonitor(getSystemService(android.net.ConnectivityManager.class),routes);
+    if(networks==null)networks=new NetworkMonitor(this,routes);
     builder.environment().put("PORTRELAY_NETWORKS",routes.getPath());
+    builder.environment().put("PORTRELAY_POWER",new File(dir,"power-local.json").getPath());
     builder.environment().put("PORTRELAY_MANAGED","1");
     Process p=builder.start();
     core=p;

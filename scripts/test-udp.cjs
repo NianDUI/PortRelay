@@ -7,11 +7,28 @@ const {once}=require('node:events')
 const net=require('node:net'),dgram=require('node:dgram')
 const {chromium}=require('playwright-core')
 const host='127.0.0.1'
+const selected=new Set()
+async function bindBoth(tcp,udp){
+ for(let i=0;i<16;i++){
+  tcp.listen(0,host)
+  await once(tcp,'listening')
+  const n=tcp.address().port
+  if(!selected.has(n)){
+   try{
+    udp.bind(n,host)
+    await once(udp,'listening')
+    selected.add(n)
+    return n
+   }catch(err){if(err.code!=='EADDRINUSE')throw err}
+  }
+  await new Promise(resolve=>tcp.close(resolve))
+ }
+ throw Error('No free TCP/UDP pair')
+}
 async function port(){
- const s=net.createServer().listen(0,host)
- await once(s,'listening')
- const n=s.address().port
- s.close()
+ const tcp=net.createServer(),udp=dgram.createSocket('udp4')
+ const n=await bindBoth(tcp,udp)
+ await Promise.all([new Promise(resolve=>tcp.close(resolve)),new Promise(resolve=>udp.close(resolve))])
  return n
 }
 async function main(){
@@ -29,16 +46,15 @@ async function main(){
  try{
   execFileSync('go',['build','-o',bin,'./cmd/portrelay'])
   execFileSync(bin,['init'],{cwd:dir})
-  tcp.listen(0,host)
-  await once(tcp,'listening')
-  const target=tcp.address().port
+  const target=await bindBoth(tcp,udp)
   udp.on('message',(b,peer)=>udp.send(b,peer.port,peer.address))
-  udp.bind(target,host)
-  await once(udp,'listening')
+  const backupTest=process.env.PORTRELAY_TEST_BACKUP==='1'
+  const controlBackup=backupTest?await port():undefined
+  const clientControl=backupTest?await port():undefined
   const control=await port(),data=await port(),local=await port(),web=await port()
   const addr=n=>host+':'+n
-  const server=start('server.json',{mode:'server',host,control,ports:[data,data],quic:true,routes:[{name:'echo',target:addr(target),protocol:'both'}]})
-  start('client.json',{mode:'client',web:addr(web),interface:'system',relays:[{host,control,ports:[data,data]}],routes:[{name:'echo',listen:addr(local),policy:{direct:'relay'}}]})
+  const server=start('server.json',{mode:'server',host,control,controlBackup,ports:[data,data],quic:true,routes:[{name:'echo',target:addr(target),protocol:'both'}]})
+  start('client.json',{mode:'client',web:addr(web),interface:'system',relays:[{host,control:clientControl||control,controlBackup,ports:[data,data]}],routes:[{name:'echo',listen:addr(local),policy:{direct:'relay'}}]})
   browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-proxy-server']})
   const p=await browser.newPage({viewport:{width:1060,height:820}})
   p.setDefaultTimeout(10000)
@@ -55,7 +71,15 @@ async function main(){
   await p.click('nav button[data-view="topology"]')
   await p.click('#runDiagnostic')
   await p.waitForFunction(()=>document.querySelector('#diagnosticResults').textContent.includes('8/8'))
+  if(backupTest)assert((await p.locator('#diagnosticResults').innerText()).includes('端口 '+controlBackup))
   await p.click('nav button[data-view="all"]')
+  if(backupTest){
+   await p.click('#nodes [data-edit="nodes"]')
+   const backup=p.locator('[data-path="relays.0.controlBackup"]')
+   assert.equal(await backup.inputValue(),String(controlBackup))
+   await p.click('#close')
+   await p.locator('#drawer').waitFor({state:'hidden'})
+  }
   await p.click('#routeRows [data-edit="0"]')
   const field=k=>p.locator('[data-path="routes.0.'+k+'"]')
   assert.equal(await field('protocol').inputValue(),'tcp')
@@ -66,6 +90,7 @@ async function main(){
   await p.locator('#drawer').waitFor({state:'hidden'})
   await p.getByText('本机入口 · TCP + UDP',{exact:true}).first().waitFor()
   const cfg=JSON.parse(fs.readFileSync(path.join(dir,'client.json')))
+  assert.equal(cfg.relays[0].controlBackup,controlBackup)
   assert.equal(cfg.routes[0].protocol,'both')
   assert.equal(cfg.routes[0].transport,'auto')
   assert.equal(cfg.routes[0].udpIdle,'45s')
@@ -108,7 +133,7 @@ async function main(){
   const exited=once(server,'exit')
   server.kill()
   await exited
-  start('server.json',{mode:'server',host,control,ports:[data,data],routes:[{name:'echo',target:addr(target),protocol:'both'}]})
+  start('server.json',{mode:'server',host,control,controlBackup,ports:[data,data],routes:[{name:'echo',target:addr(target),protocol:'both'}]})
   await echo('TCP/TLS')
   assert.deepEqual(errors,[])
   console.log('Dynamic relay, desktop and mobile UI, QUIC and TLS fallback passed')

@@ -18,13 +18,17 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   const key='127.0.0.1:13000',h='192.0.2.1',now=Date.now()/1000
   state={config:{routes:[{listen:key,name:'test',serverRoute:'xray',direct:'198.100.200.101:443'}]},rows:{[key]:{policy:{mesh:'adaptive'},upRate:0,downRate:0}}}
   state.config.relays=[{host:h,type:'tcp',ports:[8443,8443]}]
-  state.mesh={capabilities:{},flows:[],paths:{}}
+  state.mesh={capabilities:{},flows:[],paths:{},peerHealth:[{From:h,To:"192.0.2.2",MS:15,Failures:2,Success:5,Attempts:7,At:now}]}
   state.rows[key].active={}
   state.checks={[h]:{at:'12:30:40',ms:22}}
   state.bandwidth={[h]:{mbps:9.7,method:'https',at:now,peak:2.3,peakAt:now}}
   state.speedError={}
   drawMesh(state)
  })
+ await p.locator('#peerHealth summary').click()
+ assert((await p.locator('#peerHealthRows').innerText()).includes('连续失败 2 次'))
+ await p.evaluate(()=>{state.mesh.peerHealth[0].At-=301;drawMesh(state)})
+ assert(await p.locator('#peerHealth').isHidden())
  for(const width of [1060,390]){
   await p.setViewportSize({width,height:800})
   await p.evaluate(()=>{meshCache='';drawMesh(state)})

@@ -131,7 +131,13 @@ func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
 	if port != 0 {
 		addr = net.JoinHostPort(e.host, strconv.Itoa(port))
 	}
-	conn, err := (&tls.Dialer{Config: e.cfg}).DialContext(ctx, "tcp", addr)
+	backup := e.backup
+	if port != 0 {
+		backup = 0
+	}
+	conn, err := dialWithBackup(ctx, addr, backup, 10*time.Second, func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&tls.Dialer{Config: e.cfg}).DialContext(ctx, "tcp", addr)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("节点互联失败: %w", err)
 	}

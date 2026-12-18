@@ -53,7 +53,7 @@ func TestDeviceSync(t *testing.T) {
 				go serveLeaseGraph(conn, config{Host: "127.0.0.1", Ports: []int{0, 0}}, cfg, nil, graph)
 			}
 		}()
-		return syncNode{"127.0.0.1", l.Addr().(*net.TCPAddr).Port, graph.cert.Certificate[0]}, graph.hub
+		return syncNode{Host: "127.0.0.1", Control: l.Addr().(*net.TCPAddr).Port, Cert: graph.cert.Certificate[0]}, graph.hub
 	}
 	master, h := server()
 	replica, rh := server()
@@ -71,6 +71,69 @@ func TestDeviceSync(t *testing.T) {
 	for _, n := range setup.Nodes {
 		call(n, adminKey, setup)
 	}
+	t.Run("ControlBackup", func(t *testing.T) {
+		closed := tcpTestListener(t)
+		n := master
+		n.ControlBackup = n.Control
+		n.Control = closed.Addr().(*net.TCPAddr).Port
+		closed.Close()
+		if res := call(n, adminKey, syncReq{Op: "pull"}); !res.Owner || res.Current == nil {
+			t.Fatal("missing configuration over backup")
+		}
+	})
+	t.Run("RefreshRegistry", func(t *testing.T) {
+		c := profile{Config: config{Relays: []relay{
+			{Host: "192.0.2.4", Control: replica.Control},
+			{Host: master.Host, Control: master.Control},
+			{Host: "192.0.2.3", Type: "tcp"},
+		}}, Pins: map[string][]byte{master.Host: master.Cert, "192.0.2.4": replica.Cert}}
+		nodes, code, err := registrationPlan(c, master)
+		if err != nil || len(nodes) != 2 || nodes[0].Host != master.Host {
+			t.Fatalf("plan: %v", err)
+		}
+		if _, err = exchange(ctx, master, adminKey, syncReq{Op: "refreshNodes", Base: 1, Nodes: nodes}); err == nil {
+			t.Fatal("accepted unshared relays")
+		}
+		// Exercise the actual owner operation against a fresh primary.
+		n, hub := server()
+		c.Config.Mode = "client"
+		c.Config.Routes = cfg.Routes
+		c.Config.Relays[1].Control = n.Control
+		c.Pins[n.Host] = n.Cert
+		for i := range c.Config.Relays {
+			c.Config.Relays[i].Ports = []int{42000, 42010}
+		}
+		c.Config.Relays = c.Config.Relays[:2]
+		call(n, adminKey, syncReq{Op: "setup", Nodes: []syncNode{n}, Profile: &c})
+		planned, _, err := registrationPlan(c, n)
+		must(err)
+		q := syncReq{Op: "refreshNodes", Nodes: planned, Base: 1}
+		res := call(n, adminKey, q)
+		if !sameNodes(planned, res.Nodes) || res.Current.Version != 1 {
+			t.Fatal("registry refresh changed configuration")
+		}
+		hub.Lock()
+		if !hub.allowed(replica.Cert, "mirror") {
+			hub.Unlock()
+			t.Fatal("replica not approved")
+		}
+		hub.Unlock()
+		q.Base = 2
+		if _, err = exchange(ctx, n, adminKey, q); err == nil {
+			t.Fatal("accepted stale version")
+		}
+		c.Config.Relays[1].Control = master.Control
+		c.Pins[master.Host] = master.Cert
+		c.Config.Relays[0].Disabled = true
+		filtered, next, err := registrationPlan(c, master)
+		if err != nil || len(filtered) != 1 || code == next {
+			t.Fatal("stale plan or disabled node")
+		}
+		c.Pins[master.Host] = replica.Cert
+		if _, _, err = registrationPlan(c, master); err == nil {
+			t.Fatal("primary changed")
+		}
+	})
 	invite := call(master, adminKey, syncReq{Op: "invite"})
 	phone := t.TempDir()
 	m := &manager{ctx: ctx, path: filepath.Join(phone, "client.json")}
@@ -113,6 +176,66 @@ func TestDeviceSync(t *testing.T) {
 	if len(call(master, adminKey, syncReq{Op: "lanDiscover"}).Cards) != 0 {
 		t.Fatal("withdrawal failed")
 	}
+	t.Run("RemotePermissions", func(t *testing.T) {
+		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteView", ID: id}); err == nil {
+			t.Fatal("status visible by default")
+		}
+		if _, err := exchange(ctx, master, a.cert, syncReq{Op: "remoteAsk", ID: id, Kind: "restart"}); err == nil {
+			t.Fatal("writer can issue remote requests")
+		}
+		watchCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		result := make(chan syncResp, 1)
+		go func() {
+			res, _ := exchange(watchCtx, master, a.cert, syncReq{Op: "watch", Sequence: out.Sequence, Snapshot: &remoteSnapshot{Level: "diagnostics", Count: 17}})
+			result <- res
+		}()
+		for {
+			h.Lock()
+			ready := h.remote[id] != nil
+			h.Unlock()
+			if ready {
+				break
+			}
+			if watchCtx.Err() != nil {
+				t.Fatal("no snapshot")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteAsk", ID: id, Kind: "shell"}); err == nil {
+			t.Fatal("unknown request accepted")
+		}
+		res := call(master, adminKey, syncReq{Op: "remoteAsk", ID: id, Kind: "restart"})
+		if res.Snapshot == nil || res.Snapshot.Count != 17 {
+			t.Fatal("missing status")
+		}
+		req := (<-result).Request
+		if req == nil || req.Kind != "restart" {
+			t.Fatal("request not delivered")
+		}
+		a.remoteResponse(req)
+		if a.status().RemotePending != nil {
+			t.Fatal("not opted in")
+		}
+		a.remote.level = "diagnostics"
+		a.remoteResponse(req)
+		if a.status().RemotePending == nil {
+			t.Fatal("local confirmation not requested")
+		}
+		if _, err := a.remoteConfirm(ctx, syncAction{Code: req.Nonce}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.remoteConfirm(ctx, syncAction{Code: req.Nonce, Allow: true}); err == nil {
+			t.Fatal("replayed confirmation")
+		}
+		a.remote = remoteControl{}
+		h.Lock()
+		h.receiveStatus(id, nil, time.Now().Unix())
+		h.Unlock()
+		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteView", ID: id}); err == nil {
+			t.Fatal("data visible after opt-out")
+		}
+	})
 	a.local.Pending = true
 	must(a.record(out, "", false))
 	if _, e = a.action(ctx, syncAction{Action: "rename", Name: "  手机一  "}); e != nil {
@@ -168,6 +291,38 @@ func TestDeviceSync(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	t.Run("PeerHealth", func(t *testing.T) {
+		if _, err := exchange(ctx, master, a.cert, syncReq{Op: "peerHealth"}); err == nil {
+			t.Fatal("client impersonated a node")
+		}
+		if _, err := exchange(ctx, master, h.cert, syncReq{Op: "peerHealth"}); err == nil {
+			t.Fatal("self probe accepted")
+		}
+		pctx, stop := context.WithTimeout(ctx, 4*time.Second)
+		defer stop()
+		go rh.healthLoop(pctx)
+		for {
+			res := call(replica, adminKey, syncReq{Op: "pull"})
+			if len(res.Health) == 1 && res.Health[0].Success == 1 {
+				break
+			}
+			if pctx.Err() != nil {
+				t.Fatalf("replica probe failed: %+v", res.Health)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		go h.healthLoop(pctx)
+		for {
+			res := call(master, a.cert, syncReq{Op: "pull"})
+			if len(res.Health) == 2 && res.Health[0].Success == 1 && res.Health[1].Success == 1 {
+				break
+			}
+			if pctx.Err() != nil {
+				t.Fatalf("missing directed measurements: %+v", res.Health)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	})
 	copy := call(replica, a.cert, syncReq{Op: "pull"})
 	if copy.Current.Version != 3 {
 		t.Fatal("replica")
@@ -175,7 +330,43 @@ func TestDeviceSync(t *testing.T) {
 	if _, e = exchange(ctx, replica, a.cert, syncReq{Op: "push", Base: 3, Profile: &p}); e == nil {
 		t.Fatal("writable replica")
 	}
-	call(master, adminKey, syncReq{Op: "revoke", ID: id})
+	t.Run("ReplicaSetupSequence", func(t *testing.T) {
+		// Keep a separate disconnected replica with the real registration.
+		rh.Lock()
+		stale := &syncHub{path: filepath.Join(t.TempDir(), "hub.json"), self: rh.self, owner: rh.owner, cert: rh.cert, data: rh.data, changed: make(chan struct{}), seen: map[string]int64{}, lastReplica: time.Now()}
+		rh.Unlock()
+		if !stale.trusted(id) {
+			t.Fatal("missing member before setup")
+		}
+		before := stale.data.Sequence
+		_, e := stale.handle(adminKey.Certificate[0], setup)
+		must(e)
+		if stale.data.Sequence != 0 || stale.trusted(id) || !stale.lastReplica.IsZero() {
+			t.Fatal("setup retained old permissions")
+		}
+		res := call(master, adminKey, syncReq{Op: "revoke", ID: id})
+		if res.Sequence != before+1 {
+			t.Fatalf("unexpected sequence %d -> %d", before, res.Sequence)
+		}
+		pull, stop := context.WithCancel(ctx)
+		defer stop()
+		go stale.mirrorLoop(pull)
+		for deadline := time.Now().Add(3 * time.Second); ; {
+			stale.Lock()
+			seq, allowed := stale.data.Sequence, stale.trusted(id)
+			stale.Unlock()
+			if allowed {
+				t.Fatal("stale permission revived")
+			}
+			if seq == res.Sequence {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("missing updated replica")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	if _, e = exchange(ctx, master, a.cert, syncReq{Op: "pull"}); e == nil {
 		t.Fatal("revocation")
 	}

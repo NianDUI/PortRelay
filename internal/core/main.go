@@ -62,6 +62,7 @@ type config struct {
 	BondExit        bool   `json:"bondExit,omitempty"`
 	TopologyMinutes int    `json:"topologyMinutes,omitempty"`
 	SpeedHours      int    `json:"speedHours,omitempty"`
+	ControlBackup   int    `json:"controlBackup,omitempty"`
 	Control         int    `json:"control,omitempty"`
 	Penalty         string `json:"penalty,omitempty"`
 	RelayTimeout    string `json:"relayTimeout,omitempty"`
@@ -101,12 +102,14 @@ func parseConfig(data []byte) (config, error) {
 		return c, fmt.Errorf("mode 应为 client 或 server")
 	}
 	if c.Mode == "client" {
-		if c.Control != 0 || c.QUIC {
+		if c.ControlBackup != 0 || c.Control != 0 || c.QUIC {
 			return c, fmt.Errorf("客户端请在节点内配置 control，在映射中设置 transport")
 		}
 		if err := c.validateClient(); err != nil {
 			return c, err
 		}
+	} else if !validBackup(c.Control, c.ControlBackup, c.Ports) {
+		return c, fmt.Errorf("备用控制端口须与主端口和数据范围分开")
 	} else if !validRange(c.Ports, c.Control) || c.Host == "" || c.Web != "" || len(c.Relays) > 0 || c.Policy != (policy{}) {
 		return c, fmt.Errorf("服务端需要 host 和有效 ports，不支持客户端策略")
 	}
@@ -334,6 +337,7 @@ type routeState struct {
 	pools       []*pool
 }
 type client struct {
+	probeBackup               int
 	quic                      quicPool
 	capability                atomic.Int32
 	dialer                    net.Dialer
@@ -638,10 +642,14 @@ func run(path string) error {
 	}
 	if graph != nil && graph.hub != nil {
 		go graph.hub.mirrorLoop(ctx)
+		go graph.hub.healthLoop(ctx)
 	}
 	var endpoints []string
 	if c.Control != 0 {
 		endpoints = []string{net.JoinHostPort(c.Host, strconv.Itoa(c.Control))}
+		if c.ControlBackup != 0 {
+			endpoints = append(endpoints, net.JoinHostPort(c.Host, strconv.Itoa(c.ControlBackup)))
+		}
 	} else {
 		for p := c.Ports[0]; p <= c.Ports[1]; p++ {
 			endpoints = append(endpoints, net.JoinHostPort(c.Host, strconv.Itoa(p)))

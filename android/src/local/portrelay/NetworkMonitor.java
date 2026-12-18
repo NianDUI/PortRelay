@@ -1,6 +1,8 @@
 package local.portrelay;
 
 import android.net.*;
+import android.content.*;
+import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.AtomicFile;
@@ -12,7 +14,14 @@ import java.nio.charset.StandardCharsets;
 // Only app-visible routes and network handles are handed to the local Go child.
 final class NetworkMonitor implements Closeable {
     private final ConnectivityManager manager;
-    private final AtomicFile file;
+    private final AtomicFile file, power;
+    private final Context context;
+    private boolean batteryRegistered;
+    private String lastPower;
+    private long lastPowerAt;
+    private final BroadcastReceiver battery = new BroadcastReceiver() {
+        public void onReceive(Context ctx,Intent intent) { writePower(intent); }
+    };
     private final HandlerThread thread = new HandlerThread("PortRelayNetworks");
     private final Handler handler;
     private boolean watching, watchingDefault;
@@ -34,11 +43,19 @@ final class NetworkMonitor implements Closeable {
         public void onCapabilitiesChanged(Network n, NetworkCapabilities c) { schedule(); }
     }
 
-    NetworkMonitor(ConnectivityManager service, File path) {
-        manager = service;
+    NetworkMonitor(Context service, File path) {
+        context=service;
+        manager = service.getSystemService(ConnectivityManager.class);
+        power=new AtomicFile(new File(service.getFilesDir(),"power-local.json"));
         file = new AtomicFile(path);
         thread.start();
         handler = new Handler(thread.getLooper());
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            if(android.os.Build.VERSION.SDK_INT>=33)context.registerReceiver(battery,filter,null,handler,Context.RECEIVER_NOT_EXPORTED);
+            else context.registerReceiver(battery,filter,null,handler);
+            batteryRegistered=true;
+        } catch(RuntimeException e) { Log.w("PortRelay","Battery updates unavailable",e); }
         try {
             manager.registerNetworkCallback(new NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), all, handler);
             watching = true;
@@ -59,6 +76,32 @@ final class NetworkMonitor implements Closeable {
         } catch (IOException | SecurityException e) {
             return false;
         }
+    }
+
+    private synchronized void writePower(Intent intent) {
+        if (closed || intent==null) return;
+        int level=intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+        int scale=intent.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
+        if(level<0 || scale<=0) return;
+        FileOutputStream out=null;
+        try {
+            Network network=manager.getActiveNetwork();
+            NetworkCapabilities cap=network==null?null:manager.getNetworkCapabilities(network);
+            String kind=cap==null?"离线":cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)?"VPN":
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"Wi-Fi":
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"移动网络":"其他网络";
+            JSONObject value=new JSONObject().put("Transport",kind).put("Level",level*100/scale)
+                .put("Charging",intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0);
+            String current=value.toString();
+            long now=System.currentTimeMillis()/1000;
+            if(current.equals(lastPower) && now>=lastPowerAt && now-lastPowerAt<900) return;
+            value.put("At",now);
+            out=power.startWrite();
+            out.write(value.toString().getBytes(StandardCharsets.UTF_8));
+            power.finishWrite(out);
+            lastPower=current;
+            lastPowerAt=now;
+        } catch(Exception e) { if(out!=null)power.failWrite(out); }
     }
 
     private synchronized void writeSnapshot() {
@@ -95,11 +138,17 @@ final class NetworkMonitor implements Closeable {
             if (out != null) file.failWrite(out);
             file.delete();
             Log.w("PortRelay","Network snapshot unavailable",e);
+            return;
         }
+        try {
+            writePower(context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+        } catch(RuntimeException e) { Log.w("PortRelay","Battery snapshot unavailable",e); }
     }
 
     public synchronized void close() {
         closed = true;
+        if(batteryRegistered) context.unregisterReceiver(battery);
+        power.delete();
         if (watching) manager.unregisterNetworkCallback(all);
         if (watchingDefault) manager.unregisterNetworkCallback(active);
         handler.removeCallbacksAndMessages(null);

@@ -94,6 +94,35 @@ func TestMeshFallback(t *testing.T) {
 	query := func() meshRequest {
 		return meshRequest{Route: "echo", Exits: []candidate{{Host: "127.0.0.1", Port: exit.Addr().(*net.TCPAddr).Port, Cert: cert.Certificates[0].Certificate[0]}}}
 	}
+	t.Run("ControlBackup", func(t *testing.T) {
+		dead := listen()
+		deadPort := dead.Addr().(*net.TCPAddr).Port
+		dead.Close()
+		q := query()
+		q.Probe = true
+		q.Light = true
+		q.Exits[0].ControlBackup = q.Exits[0].Port
+		q.Exits[0].Port = deadPort
+		temp := &client{cfg: cfg, dialer: cl.dialer, endpoints: []string{dead.Addr().String()}, probeBackup: entry.Addr().(*net.TCPAddr).Port}
+		conn, res, err := temp.connectMesh(t.Context(), 0, q)
+		if conn != nil {
+			conn.Close()
+		}
+		if err != nil || len(res.Paths) != 2 {
+			t.Fatalf("backup probe %v %+v", err, res)
+		}
+		for _, v := range res.Paths {
+			if v.Via != "" && v.Error != "" {
+				t.Fatal(v.Error)
+			}
+		}
+		first.mu.Lock()
+		first.paths = map[string]map[string]*pathStat{}
+		first.mu.Unlock()
+		first.ports.Lock()
+		clear(first.ports.outbound)
+		first.ports.Unlock()
+	})
 	t.Run("UDPExit", func(t *testing.T) {
 		q := query()
 		q.Route = "packet"

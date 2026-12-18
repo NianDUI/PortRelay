@@ -418,7 +418,7 @@ func (r *downloadReader) connectSide() {
 		var conn net.Conn
 		var response meshReply
 		if err == nil {
-			q := meshRequest{Route: r.keys.id, entryPin: node.pin, Exits: []candidate{{Host: first.Host, Port: first.Control, Ports: first.Ports, Cert: first.pin}}}
+			q := meshRequest{Route: r.keys.id, entryPin: node.pin, Exits: []candidate{{Host: first.Host, Port: first.Control, ControlBackup: first.ControlBackup, Ports: first.Ports, Cert: first.pin}}}
 			conn, response, err = aux.connectMesh(ctx, 0, q)
 		}
 		l.release()

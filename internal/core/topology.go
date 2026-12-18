@@ -114,7 +114,7 @@ func (m *manager) runTopology(parent context.Context, route *routeState, auto bo
 			q.Probe = true
 			q.Light = auto
 			q.Echo = true
-			c := client{cfg: p.client.cfg, dialer: p.client.dialer, endpoints: []string{net.JoinHostPort(p.Host, strconv.Itoa(p.Control))}}
+			c := client{probeBackup: p.ControlBackup, cfg: p.client.cfg, dialer: p.client.dialer, endpoints: []string{net.JoinHostPort(p.Host, strconv.Itoa(p.Control))}}
 			conn, reply, err := c.connectMesh(ctx, 0, q)
 			if conn != nil {
 				conn.Close()
@@ -248,5 +248,15 @@ func (m *manager) meshStatus() map[string]any {
 			probesUDP[p.Host] = v.Probe
 		}
 	}
-	return map[string]any{"links": m.links, "linksFresh": m.links.fresh(now), "history": hist, "diagnostics": probesUDP, "capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
+	var health []peerView
+	if m.agent != nil {
+		m.agent.mu.Lock()
+		for _, v := range m.agent.health {
+			if v.fresh(now) {
+				health = append(health, v)
+			}
+		}
+		m.agent.mu.Unlock()
+	}
+	return map[string]any{"peerHealth": health, "links": m.links, "linksFresh": m.links.fresh(now), "history": hist, "diagnostics": probesUDP, "capabilities": capabilities, "paths": paths, "probes": probes, "quality": quality, "probing": m.probing, "interval": int(topologyInterval(m.cfg.TopologyMinutes).Minutes())}
 }

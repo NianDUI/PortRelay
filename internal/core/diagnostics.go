@@ -188,12 +188,16 @@ func (p *pool) diagnose(ctx context.Context) diagnostic {
 	}
 	cfg := p.client.cfg.Clone()
 	cfg.NextProtos = []string{udpALPN}
-	control, e := p.client.dialControl(ctx, p.endpoint(), cfg, 5*time.Second)
+	control, e := p.client.controlTLS(ctx, p.endpoint(), p.ControlBackup, cfg, 5*time.Second)
 	if e != nil {
 		d.TCP = e.Error()
 	} else {
 		control.Close()
 		d.TCP = fmt.Sprintf("TLS %d ms", time.Since(start).Milliseconds())
+		if p.ControlBackup != 0 {
+			_, port, _ := net.SplitHostPort(control.RemoteAddr().String())
+			d.TCP += " · 端口 " + port
+		}
 	}
 	c, e := p.native(ctx, "")
 	if e != nil {
@@ -250,6 +254,13 @@ func (m *manager) diagnose(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	defer cancel()
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(18 * time.Second))
+	results := m.runDiagnostics(ctx, nodes)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(results)
+}
+func (m *manager) runDiagnostics(parent context.Context, nodes []*pool) map[string]diagnostic {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
 	var wg sync.WaitGroup
 	results := map[string]diagnostic{}
 	for _, p := range nodes {
@@ -273,8 +284,7 @@ func (m *manager) diagnose(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	m.diagnosing = false
 	m.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(results)
+	return results
 }
 
 func stability(u utilization) float64 {
