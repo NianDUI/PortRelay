@@ -70,3 +70,42 @@ git push origin refs/tags/v1.1.13
 
 - 仅发布 Go 核心时保持应用 Version 和 Build 不变，在 internal/release/release.go 提升 CoreVersion 与 CoreBuild。执行 scripts/build-core.sh，再执行 scripts/publish-release.sh。应用与核心通信方式变化时递增 CoreAPI 并完整发布。Windows 和 Mac 下载对应平台的独立核心。安卓需要原生升级时另行提升 APK 版本。
 - 已安装管理进程的 Linux 节点可用 scripts/fleet.sh core 顺序投放签名核心，scripts/fleet.sh rollback 切回上一核心。第二个参数可指定只含目标节点的清单。执行前核对清单。管理进程通过 SIGUSR1 和 SIGUSR2 接收切换与回滚请求，按构建号检查结果，失败时停止后续节点操作。scripts/fleet.sh apply 用于完整升级，会重启服务。
+
+## Android 真机后台验收
+
+使用已授权的 Android 真机和默认管理端口 16380。采样在手机上运行，切换无线网络时无需保持 ADB 连接。记录按开机时长计时，不申请唤醒锁，不修改充电状态、网络或系统电源策略。输出仅含设备类型、构建号、耗电读数、核心进程号、网络类型和网络标识摘要。切网和耗电分别测试，避免高频访问干扰耗电数据。
+
+在 Mac 终端选择设备，安装对应构建并启动转发后，执行以下命令。请保存打印的目录名，重新连接后仍需使用。
+
+```sh
+adb devices -l
+export ANDROID_SERIAL='替换为已授权设备的序列号'
+d=$(adb shell mktemp -d /data/local/tmp/portrelay.XXXXXXXX)
+echo "$d"
+adb push scripts/android-soak.sh "$d/check.sh"
+adb shell "cd '$d' && nohup setsid sh check.sh switch >switch.csv 2>switch.err </dev/null &"
+```
+
+把应用退到后台，保持 Wi-Fi 约 30 秒，关闭 Wi-Fi 并确认已使用移动数据，约 60 秒后重新连上 Wi-Fi。采样持续 180 秒，每 2 秒读取一次核心网络摘要。重新连接后取回结果。某些设备的系统网络信息受限，若无法识别默认网络，不应据此判定通过。采样只能反映核心是否感知变化，业务连通性要另行核验。
+
+```sh
+adb shell cat "$d/switch.err"
+adb pull "$d/switch.csv" dist/switch.csv
+python3 scripts/analyze-android-soak.py --switch dist/switch.csv
+```
+
+耗电试验需使用无线 ADB，拔掉充电线并停用无线充电。两轮测试尽量使用相同起始电量、屏幕状态、网络、环境和其他应用负载。第一轮保持转发运行，第二轮完全退出 PortRelay 后再开始。每轮独立运行 8 小时，间隔 10 分钟。脚本拒绝模拟器、模拟电池读数或采样时正在充电的设备。若系统休眠造成大段数据缺失，分析脚本会报告无法验收。
+
+```sh
+adb shell "cd '$d' && nohup setsid sh check.sh battery >battery.csv 2>battery.err </dev/null &"
+# 8 小时后检查结果，退出 PortRelay 再启动基线
+adb shell cat "$d/battery.err"
+adb pull "$d/battery.csv" dist/battery.csv
+adb shell "cd '$d' && nohup setsid sh check.sh baseline >baseline.csv 2>baseline.err </dev/null &"
+# 再过 8 小时取回对照数据
+adb shell cat "$d/baseline.err"
+adb pull "$d/baseline.csv" dist/baseline.csv
+python3 scripts/analyze-android-soak.py --battery dist/battery.csv --baseline dist/baseline.csv
+```
+
+输出为整机平均电量变化。电量百分比读数精度有限，差值不能直接归为应用耗电。确认结果已保存后，可删除本轮设备端临时目录中的脚本和记录。
