@@ -91,12 +91,15 @@ func measurePeerLoss(ctx context.Context, c *tls.Conn) *peerLoss {
 	}
 	c.SetReadDeadline(deadline)
 	u.SetDeadline(minTime(deadline, time.Now().Add(1250*time.Millisecond)))
-	var start [peerPackets]time.Time
-	type receipt struct {
-		seq byte
-		at  time.Time
+	// Pass the monotonic timer to the receiver before each write.
+	// The channel handoff also keeps timer publication race-free.
+	timers := make([]chan func() time.Duration, peerPackets)
+	for i := range timers {
+		timers[i] = make(chan func() time.Duration, 1)
 	}
-	replies := make(chan receipt, peerPackets)
+	replies := make(chan float64, peerPackets)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		defer close(replies)
 		var buf [64]byte
@@ -110,21 +113,28 @@ func measurePeerLoss(ctx context.Context, c *tls.Conn) *peerLoss {
 			if n != 34 || seq >= peerPackets || seen[seq] || !hmac.Equal(buf[:n], peerPacket(key, seq, 1)) {
 				continue
 			}
+			select {
+			case elapsed := <-timers[seq]:
+				replies <- elapsed().Seconds() * 1000
+			case <-done:
+				return
+			default:
+				continue
+			}
 			seen[seq] = true
-			replies <- receipt{seq, time.Now()}
 			count++
 		}
 	}()
-	for i := range start {
-		start[i] = time.Now()
+	for i := range timers {
+		timers[i] <- startMeasurement()
 		if _, err = u.Write(peerPacket(key, byte(i), 0)); err != nil {
 			return nil
 		}
 		time.Sleep(6 * time.Millisecond)
 	}
 	var times []float64
-	for r := range replies {
-		times = append(times, r.at.Sub(start[r.seq]).Seconds()*1000)
+	for ms := range replies {
+		times = append(times, ms)
 	}
 	v := &peerLoss{At: time.Now().Unix(), Sent: peerPackets, Returned: len(times)}
 	if readFrame(c, &v.Arrived) != nil || v.Arrived > peerPackets || v.Arrived < v.Returned {

@@ -203,11 +203,11 @@ func (p *pool) diagnose(ctx context.Context) diagnostic {
 	ch := packetChannel(c)
 	defer ch.Close()
 	ch.SetDeadline(time.Now().Add(3 * time.Second))
-	var sent [8]time.Time
+	var sent [8]func() time.Duration
 	for i := range sent {
 		b := make([]byte, 16)
 		b[0] = byte(i)
-		sent[i] = time.Now()
+		sent[i] = startMeasurement()
 		if _, e = ch.Write(b); e != nil {
 			d.Datagram = e.Error()
 			break
@@ -228,7 +228,7 @@ func (p *pool) diagnose(ctx context.Context) diagnostic {
 		}
 		seen[i] = true
 		d.Received++
-		d.RTT += time.Since(sent[i]).Seconds() * 1000
+		d.RTT += sent[i]().Seconds() * 1000
 	}
 	if d.Received > 0 {
 		d.RTT /= float64(d.Received)
