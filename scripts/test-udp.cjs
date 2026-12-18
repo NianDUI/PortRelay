@@ -46,6 +46,7 @@ async function main(){
  try{
   execFileSync('go',['build','-o',bin,'./cmd/portrelay'])
   execFileSync(bin,['init'],{cwd:dir})
+  fs.copyFileSync(path.join(dir,'keys','server.crt'),path.join(dir,'keys',host+'.crt'))
   const target=await bindBoth(tcp,udp)
   udp.on('message',(b,peer)=>udp.send(b,peer.port,peer.address))
   const backupTest=process.env.PORTRELAY_TEST_BACKUP==='1'
@@ -61,9 +62,20 @@ async function main(){
   const errors=[]
   p.on('pageerror',e=>errors.push(e.message))
   await p.goto('http://'+addr(web)+'/?app')
+  const setup=await p.evaluate(async host=>{
+   const r=await fetch('/api/sync',{method:'POST',headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:'setup',Host:host})})
+   return [r.status,await r.text()]
+  },host)
+  assert.equal(setup[0],200,setup[1])
   await p.click('nav button[data-view="utilities"]')
   await p.click('#lanOpen')
   await p.waitForFunction(()=>document.querySelector('#lanKey').value.length===44)
+  await p.fill('#lanIP','')
+  await p.click('#lanAllocate')
+  await p.waitForFunction(()=>document.querySelector('#lanIP').value==='10.91.1.1')
+  p.once('dialog',d=>d.accept())
+  await p.click('#lanRelease')
+  await p.waitForFunction(()=>document.querySelector('#lanAddressNote').textContent.includes('已释放'))
   await p.fill('#lanIP','10.91.1.9')
   await p.click('#lanSave')
   await p.waitForFunction(()=>!document.querySelector('#lanSave').disabled)

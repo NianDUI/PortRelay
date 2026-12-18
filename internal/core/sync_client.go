@@ -445,7 +445,7 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	switch x.Action {
 	case "previewNodes", "refreshNodes":
 		return a.refreshNodes(ctx, x)
-	case "lanPublish", "lanWithdraw", "lanDiscover":
+	case "lanAllocate", "lanRelease", "lanPublish", "lanWithdraw", "lanDiscover":
 		return a.lanDiscovery(ctx, q)
 	case "rename", "alias":
 		view := a.status()

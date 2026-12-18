@@ -1236,6 +1236,20 @@ async function lanSettings(save){
   $('lanEditor').hidden=false
  }catch(e){$('lanStatus').textContent=e.message}finally{$('lanOpen').disabled=$('lanSave').disabled=false}
 }
+for(const action of ['lanAllocate','lanRelease'])$(action).onclick=async()=>{
+ const release=action==='lanRelease',msg=$('lanAddressNote')
+ if(release&&!confirm('释放配置中心为本机保留的地址并撤回名片？其他成员可重新分配此地址。'))return
+ $('lanAllocate').disabled=$('lanRelease').disabled=$('lanSave').disabled=true
+ try{
+  const result=await remoteAPI({Action:action})
+  if(release){msg.textContent=result.status;return}
+  if(!result.address)throw Error('配置中心未返回地址')
+  if([...$('lanPeers').querySelectorAll('[data-lan="IP"]')].some(el=>el.value.trim()===result.address))throw Error('分配地址与已配置的对端冲突，请先核对可信设备列表')
+  $('lanIP').value=result.address
+  msg.textContent='已为本机保留 '+result.address+'，请保存并应用。'
+ }catch(e){msg.textContent=e.message}
+ finally{$('lanAllocate').disabled=$('lanRelease').disabled=$('lanSave').disabled=false}
+}
 $('lanOpen').onclick=()=>lanSettings(false)
 $('lanSave').onclick=()=>lanSettings(true)
 

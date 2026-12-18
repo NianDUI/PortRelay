@@ -154,6 +154,9 @@ func TestDeviceSync(t *testing.T) {
 	if _, err := exchange(ctx, master, a.cert, syncReq{Op: "lanDiscover"}); err == nil {
 		t.Fatal("pending device saw LAN directory")
 	}
+	if _, err := exchange(ctx, master, a.cert, syncReq{Op: "lanAllocate"}); err == nil {
+		t.Fatal("unapproved address allocation")
+	}
 	out := call(master, adminKey, syncReq{Op: "pull"})
 	if len(out.Devices) != 1 || out.Devices[0].Proposal.Routes[0].Name != "phone" {
 		t.Fatal("preview missing")
@@ -176,6 +179,48 @@ func TestDeviceSync(t *testing.T) {
 	if len(call(master, adminKey, syncReq{Op: "lanDiscover"}).Cards) != 0 {
 		t.Fatal("withdrawal failed")
 	}
+	t.Run("LANAddress", func(t *testing.T) {
+		call(master, a.cert, syncReq{Op: "lanPublish", Card: card})
+		if !call(master, a.cert, syncReq{Op: "lanRelease"}).Released || len(call(master, adminKey, syncReq{Op: "lanDiscover"}).Cards) != 0 {
+			t.Fatal("manual card retained after release")
+		}
+		reserve := syncReq{Op: "lanAllocate", ID: "spoof"}
+		first := call(master, adminKey, reserve).Address
+		second := call(master, a.cert, reserve).Address
+		if first == "" || second == "" || first == second || call(master, a.cert, reserve).Address != second {
+			t.Fatal("allocation not stable")
+		}
+		if _, err := exchange(ctx, replica, a.cert, reserve); err == nil {
+			t.Fatal("replica allocated an address")
+		}
+		other := card
+		other.IP = first
+		if _, err := exchange(ctx, master, a.cert, syncReq{Op: "lanPublish", Card: other}); err == nil {
+			t.Fatal("published another member's address")
+		}
+		h.Lock()
+		stored, err := os.ReadFile(h.path)
+		h.Unlock()
+		must(err)
+		var restored registry
+		must(json.Unmarshal(stored, &restored))
+		if restored.Addresses[id] != second {
+			t.Fatal("allocation not persisted")
+		}
+		if !call(master, adminKey, syncReq{Op: "lanRelease", ID: id}).Released {
+			t.Fatal("release refused")
+		}
+		if call(master, a.cert, reserve).Address != second {
+			t.Fatal("release targeted another device")
+		}
+		other.IP = first
+		call(master, a.cert, syncReq{Op: "lanPublish", Card: other})
+		if call(master, adminKey, reserve).Address == first {
+			t.Fatal("active manual card ignored")
+		}
+		call(master, a.cert, syncReq{Op: "lanWithdraw"})
+	})
+	out = call(master, a.cert, syncReq{Op: "pull"})
 	t.Run("RemotePermissions", func(t *testing.T) {
 		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteView", ID: id}); err == nil {
 			t.Fatal("status visible by default")
@@ -345,6 +390,12 @@ func TestDeviceSync(t *testing.T) {
 			t.Fatal("setup retained old permissions")
 		}
 		res := call(master, adminKey, syncReq{Op: "revoke", ID: id})
+		h.Lock()
+		_, reserved := h.data.Addresses[id]
+		h.Unlock()
+		if reserved {
+			t.Fatal("revoked member kept address")
+		}
 		if res.Sequence != before+1 {
 			t.Fatalf("unexpected sequence %d -> %d", before, res.Sequence)
 		}
