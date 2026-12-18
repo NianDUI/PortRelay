@@ -168,7 +168,9 @@ func (m *manager) switchNetwork(id string) {
 	}
 	m.checkLocked()
 	m.nextProbe = time.Time{}
+	m.nextQuality = time.Now().Add(5 * time.Minute)
 	m.autoTopology(m.checkContext, time.Now())
+	m.autoDatagram(m.checkContext, time.Now())
 }
 func (p *pool) diagnose(ctx context.Context) diagnostic {
 	d := diagnostic{At: time.Now().Unix()}

@@ -17,6 +17,10 @@
  <div id="lanEditor" hidden>
  <label>本机公钥<input id="lanKey" readonly></label>
  <div class="grid"><label>虚拟 IPv4<input id="lanIP" placeholder="10.91.1.1"></label><label>本机 UDP 端口<input type="number" id="lanPort" min="1" max="65535"></label></div>
+ <h3>发现已配对设备</h3>
+ <p>发布后，已获批准的同步设备可查看本机已保存的虚拟 IP、UDP 端口与公钥，10 分钟后自动失效。添加设备前请核对公钥。</p>
+ <div class="tools"><button id="lanPublish">发布本机</button><button id="lanDiscover">刷新设备</button><button id="lanWithdraw">撤回</button></div>
+ <p id="lanMessage" role="status"></p><div id="lanCards"></div>
  <h3>可信设备</h3><div id="lanPeers"></div><button id="addPeer">添加设备</button>
  <h3>端口规则</h3><p>共享时将本机服务发布至虚拟端口。访问时在本机 127.0.0.1 监听，连接对端虚拟端口。</p>
  <div id="lanPorts"></div><button id="addPort">添加规则</button>

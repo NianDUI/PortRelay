@@ -61,6 +61,7 @@ type registry struct {
 	Paths    map[string]map[string][]pathStat
 }
 type syncReq struct {
+	Card lanCard
 	deviceReport
 	Platform, Hash, BuildLabel string
 	Offset                     int64
@@ -73,6 +74,7 @@ type syncReq struct {
 	Paths                      map[string]map[string][]pathStat
 }
 type syncResp struct {
+	Cards                  []lanCard
 	BuildLabel             string
 	Manifest, Block        []byte
 	Error, Code            string
@@ -87,6 +89,7 @@ type syncResp struct {
 	LastSeen               map[string]int64
 }
 type syncHub struct {
+	cards   map[string]lanCard
 	reports map[string]deviceReport
 	builds  map[string]string
 	sync.Mutex
@@ -372,6 +375,9 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	if !h.primary() && !owner && time.Since(h.lastReplica) > 5*time.Minute {
 		return out, fmt.Errorf("副本授权信息过期")
 	}
+	if q.Op == "lanPublish" || q.Op == "lanWithdraw" || q.Op == "lanDiscover" {
+		return h.directory(id, q, now)
+	}
 	if len(q.BuildLabel) <= 64 && dev.ID != "" {
 		if h.builds == nil {
 			h.builds = map[string]string{}
@@ -503,6 +509,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 			if q.Op == "revoke" {
 				delete(next.Devices, q.ID)
 				delete(h.seen, q.ID)
+				delete(h.cards, q.ID)
 				delete(h.reports, q.ID)
 				delete(h.builds, q.ID)
 				break

@@ -147,3 +147,28 @@ func TestBulkRoleHandoff(t *testing.T) {
 		t.Fatal("last resort")
 	}
 }
+
+func TestBetterLane(t *testing.T) {
+	makePool := func(host string, mbps float64) *pool {
+		return &pool{relay: relay{Host: host, Mbps: mbps}, client: &client{lease: &lease{ctx: t.Context()}}, meter: &capacity{}}
+	}
+	a, b, c := makePool("a", 4), makePool("b", 10), makePool("c", 5)
+	peers := []*pool{a, b, c}
+	active := map[*pool]*bondLane{a: {}, b: {}}
+	r := &routeState{route: route{Policy: policy{Large: "bandwidth"}}, stats: &metrics{}}
+	now := time.Now()
+	if _, newp := r.betterLane(active, peers, nil, now); newp != nil {
+		t.Fatal("churn")
+	}
+	c.Mbps = 8
+	if old, newp := r.betterLane(active, peers, nil, now); old != a || newp != c {
+		t.Fatal("missed replacement")
+	}
+	if _, newp := r.betterLane(active, peers, map[*pool]time.Time{c: now.Add(time.Minute)}, now); newp != nil {
+		t.Fatal("cooldown")
+	}
+	r.Policy.LargeNode = "a"
+	if _, newp := r.betterLane(active, peers, nil, now); newp != nil {
+		t.Fatal("pin displaced")
+	}
+}

@@ -25,7 +25,7 @@ public class Relay extends Service {
    observer.startWatching();
   }
   if(core==null||!core.isAlive())startCore();
-  return START_NOT_STICKY;
+  return START_STICKY;
  }
  private void startCore(){
    try{

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/x509"
+	"slices"
 	"time"
 )
 
@@ -117,12 +118,20 @@ type laneResult struct {
 	l    *bondLane
 }
 
-func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h bondHello, first *bondLane, candidates []*pool, boost <-chan struct{}, large bool) {
+func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h bondHello, first *bondLane, candidates []*pool, boost <-chan struct{}, large bool, extra ...*pool) {
 	r := s.f.route
 	fixed := r.Policy.Traffic == "large"
 	stable := r.stablePeer(candidates)
 	primary := candidates[0]
 	active := map[*pool]*bondLane{primary: first}
+	remaining := append([]*pool(nil), candidates...)
+	for _, p := range extra {
+		if !slices.Contains(remaining, p) {
+			remaining = append(remaining, p)
+		}
+	}
+	var retiring, joining *pool
+	nextReview := time.Now().Add(10 * time.Second)
 	dialing := map[*pool]bool{}
 	retry := map[*pool]time.Time{}
 	delay := map[*pool]time.Duration{}
@@ -160,7 +169,7 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		// Make before break. If the stable route is absent, keep a survivor.
 		keep := stable
 		if active[keep] == nil {
-			for _, p := range candidates {
+			for _, p := range remaining {
 				if active[p] != nil {
 					keep = p
 					break
@@ -183,7 +192,18 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		if limit == 0 {
 			limit = 3
 		}
-		for _, p := range candidates {
+		if bulk && limit < 8 && len(remaining) > limit && r.Policy.Large == "bandwidth" && r.Policy.Mode != "off" {
+			if !now.Before(nextReview) {
+				nextReview = now.Add(10 * time.Second)
+				if len(active) == limit && len(dialing) == 0 {
+					retiring, joining = r.betterLane(active, remaining, retry, now)
+				}
+			}
+			if next.IsZero() || nextReview.Before(next) {
+				next = nextReview
+			}
+		}
+		for _, p := range remaining {
 			if active[p] != nil || dialing[p] || p.client.lease.ctx.Err() != nil {
 				continue
 			}
@@ -207,7 +227,7 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			if p.BulkRole == roleBackup && (len(active) > 0 || len(dialing) > 0) {
 				continue
 			}
-			if len(active)+len(dialing) >= limit {
+			if len(active)+len(dialing) >= limit && p != joining {
 				var spare *pool
 				for q := range active {
 					if q.BulkRole == roleBackup {
@@ -262,6 +282,11 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		case res := <-results:
 			p, l := res.p, res.l
 			delete(dialing, p)
+			var replace *pool
+			if p == joining {
+				replace = retiring
+				retiring, joining = nil, nil
+			}
 			// Only a verified, explicit negative reply is terminal. During an
 			// exit upgrade the draining process can still have working paths.
 			if res.gone {
@@ -290,6 +315,12 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			}
 			active[p] = l
 			monitor(p, l)
+			if replace != nil && bulk && active[replace] != nil && len(active) > limit {
+				old := active[replace]
+				delete(active, replace)
+				retry[replace] = time.Now().Add(30 * time.Second)
+				go old.Close()
+			}
 			if p.BulkRole != roleBackup {
 				for q, old := range active {
 					if q.BulkRole == roleBackup {
@@ -309,4 +340,44 @@ func (f *flow) mainDownload(paths []pathView) string {
 		}
 	}
 	return best.Host
+}
+
+// Size a replacement from spare capacity, but compare it with the incumbent's
+// total capacity so this session's own traffic cannot trigger a ping-pong.
+func (r *routeState) betterLane(active map[*pool]*bondLane, peers []*pool, retry map[*pool]time.Time, now time.Time) (*pool, *pool) {
+	if len(active) >= 8 || r.Policy.Mode == "off" || r.Policy.Large != "bandwidth" {
+		return nil, nil
+	}
+	var old, newcomer *pool
+	var low, high float64
+	for p := range active {
+		if p.Host == r.Policy.LargeNode {
+			continue
+		}
+		u := p.usage(now.Unix())
+		score := u.Limit * max(0, 1-u.Penalty) * r.stats.bondFactor(p.Host, now.Unix())
+		if old == nil || p.BulkRole.tier() > old.BulkRole.tier() || p.BulkRole.tier() == old.BulkRole.tier() && score < low {
+			old, low = p, score
+		}
+	}
+	if old == nil {
+		return nil, nil
+	}
+	for _, p := range peers {
+		if active[p] != nil || p.BulkRole == roleBackup || p.BulkRole.tier() > old.BulkRole.tier() || now.Before(retry[p]) || p.client.lease.ctx.Err() != nil {
+			continue
+		}
+		u := p.usage(now.Unix())
+		if u.Busy || u.Forced || u.Penalty >= .25 {
+			continue
+		}
+		score := u.available() * r.stats.bondFactor(p.Host, now.Unix())
+		if score > high && score > low*1.3 {
+			high, newcomer = score, p
+		}
+	}
+	if newcomer == nil {
+		return nil, nil
+	}
+	return old, newcomer
 }

@@ -69,7 +69,14 @@ func (m *manager) autoTopology(ctx context.Context, now time.Time) {
 		m.nextProbe = now.Add(interval)
 		m.probeCursor = (at + 1) % len(routes)
 		m.probing = true
-		go m.runTopology(ctx, r, true)
+		go func() {
+			rows := m.runTopology(ctx, r, true)
+			m.Lock()
+			defer m.Unlock()
+			if ctx.Err() == nil && m.entries[r.Listen].state == r && m.nextProbe.Equal(now.Add(interval)) {
+				m.nextProbe = now.Add(scanDelay(rows, interval, total == 0))
+			}
+		}()
 		return
 	}
 }
@@ -106,6 +113,7 @@ func (m *manager) runTopology(parent context.Context, route *routeState, auto bo
 			q := route.meshQuery(p.Host, false)
 			q.Probe = true
 			q.Light = auto
+			q.Echo = true
 			c := client{cfg: p.client.cfg, dialer: p.client.dialer, endpoints: []string{net.JoinHostPort(p.Host, strconv.Itoa(p.Control))}}
 			conn, reply, err := c.connectMesh(ctx, 0, q)
 			if conn != nil {
@@ -118,7 +126,9 @@ func (m *manager) runTopology(parent context.Context, route *routeState, auto bo
 				reply.Error = err.Error()
 			} else {
 				for j := range reply.Paths {
-					reply.Paths[j].Source = source
+					if reply.Paths[j].Source == "" {
+						reply.Paths[j].Source = source
+					}
 				}
 				route.stats.remember(p.Host, reply.Paths)
 				// Only the entry handshake is proven here. Never use a whole mesh scan

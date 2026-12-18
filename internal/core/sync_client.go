@@ -419,6 +419,8 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	q := syncReq{Op: x.Action, ID: x.ID, Base: x.Base, Version: x.Version, Writer: x.Writer}
 	mode := ""
 	switch x.Action {
+	case "lanPublish", "lanWithdraw", "lanDiscover":
+		return a.lanDiscovery(ctx, q)
 	case "rename", "alias":
 		view := a.status()
 		alias := x.Action == "alias"

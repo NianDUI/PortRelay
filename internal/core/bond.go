@@ -767,7 +767,7 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	f.mu.Unlock()
 	s := newBond(ctx, counted{true, nil, f, local, r.stats}, f)
 	h.Join = true
-	go s.managePaths(ctx, roots, h, first, candidates, boost, large)
+	go s.managePaths(ctx, roots, h, first, candidates, boost, large, peers...)
 	s.run(first)
 	if r.Policy.Traffic != "small" && r.Policy.Mode != "off" && f.download.Load() >= 256<<10 && ctx.Err() == nil {
 		for _, p := range candidates {

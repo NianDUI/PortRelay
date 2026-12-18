@@ -193,6 +193,8 @@ func (f *flow) sampleTraffic(now time.Time) {
 
 func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 	// Only wake once a minute when idle. The first connection resumes sampling.
+	changes := networkEvents(ctx)
+	var lastNetwork time.Time
 	minute := time.NewTicker(time.Minute)
 	defer minute.Stop()
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -203,6 +205,9 @@ func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-changes:
+			m.refreshNetwork(ctx)
+			lastNetwork = time.Now()
 		case <-wake:
 			if idle >= 3 {
 				tick.Reset(500 * time.Millisecond)
@@ -221,9 +226,14 @@ func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 			if ctx.Err() == nil {
 				m.autoMeasure(now.Unix())
 				m.autoTopology(ctx, now)
+				m.autoDatagram(ctx, now)
 			}
 			m.Unlock()
 		case now := <-tick.C:
+			if changes == nil && now.Sub(lastNetwork) >= 5*time.Second {
+				m.refreshNetwork(ctx)
+				lastNetwork = now
+			}
 			half = !half
 			if half {
 				m.Lock()

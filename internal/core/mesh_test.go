@@ -183,16 +183,21 @@ func TestMeshFallback(t *testing.T) {
 	q := query()
 	q.Probe = true
 	q.Light = true
+	q.Echo = true
 	light, check, err := cl.connectMesh(context.Background(), 0, q)
 	if err != nil {
 		t.Fatal(err)
 	}
 	light.Close()
+	if len(check.Paths) != 2 || check.Paths[0].Loss == nil || check.Paths[0].Loss.Returned != peerPackets || check.Paths[0].Loss.Arrived != peerPackets {
+		t.Fatalf("peer UDP echo: %+v", check)
+	}
 	if len(check.Paths) != 2 || check.Paths[0].Mbps != 0 || check.Paths[0].LinkMS <= 0 {
 		t.Fatalf("light probe: %+v", check)
 	}
 	q = query()
 	q.Probe = true
+	q.Echo = true
 	conn, res, err := cl.connectMesh(context.Background(), 0, q)
 	if err != nil {
 		t.Fatal(err)

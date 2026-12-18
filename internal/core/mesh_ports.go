@@ -196,6 +196,9 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 		}
 		st.PeerPort = port
 		st.TargetMS = reply.TargetMS
+		if reply.Echo && q.Probe && q.Echo && port != 0 {
+			st.Loss = measurePeerLoss(ctx, conn.(*tls.Conn))
+		}
 		conn.SetDeadline(time.Time{})
 		return conn, nil
 	}

@@ -12,12 +12,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -80,6 +82,7 @@ type meshExit struct {
 	cfg        *tls.Config
 }
 type mesh struct {
+	rechecking atomic.Bool
 	udpRoutes  map[string]string
 	downloads  sync.Map
 	ports      peerPorts
@@ -92,6 +95,7 @@ type mesh struct {
 	probes     chan struct{}
 }
 type meshRequest struct {
+	Echo     bool   `json:"echo,omitempty"`
 	UDP      bool   `json:"udp,omitempty"`
 	Download string `json:"download,omitempty"`
 	NeedPort bool   `json:"needPort,omitempty"`
@@ -107,23 +111,27 @@ type meshRequest struct {
 	Light    bool        `json:"light,omitempty"`
 }
 type pathStat struct {
-	Source   string  `json:"source,omitempty"`
-	PeerPort int     `json:"peerPort,omitempty"`
-	LinkMS   float64 `json:"linkMS,omitempty"`
-	TargetMS float64 `json:"targetMS,omitempty"`
-	Success  int64   `json:"success,omitempty"`
-	Goodput  float64 `json:"goodput,omitempty"`
-	GoodAt   int64   `json:"goodAt,omitempty"`
-	Via      string  `json:"via"`
-	MS       float64 `json:"ms"`
-	Failure  float64 `json:"failure"`
-	At       int64   `json:"at"`
-	Error    string  `json:"error,omitempty"`
-	Mbps     float64 `json:"mbps,omitempty"`
-	SpeedAt  int64   `json:"speedAt,omitempty"`
-	Active   int     `json:"active"`
+	Loss     *peerLoss `json:"loss,omitempty"`
+	LastUsed int64     `json:"-"`
+	Jitter   float64   `json:"jitter,omitempty"`
+	Source   string    `json:"source,omitempty"`
+	PeerPort int       `json:"peerPort,omitempty"`
+	LinkMS   float64   `json:"linkMS,omitempty"`
+	TargetMS float64   `json:"targetMS,omitempty"`
+	Success  int64     `json:"success,omitempty"`
+	Goodput  float64   `json:"goodput,omitempty"`
+	GoodAt   int64     `json:"goodAt,omitempty"`
+	Via      string    `json:"via"`
+	MS       float64   `json:"ms"`
+	Failure  float64   `json:"failure"`
+	At       int64     `json:"at"`
+	Error    string    `json:"error,omitempty"`
+	Mbps     float64   `json:"mbps,omitempty"`
+	SpeedAt  int64     `json:"speedAt,omitempty"`
+	Active   int       `json:"active"`
 }
 type meshReply struct {
+	Echo     bool       `json:"echo,omitempty"`
 	Download bool       `json:"download,omitempty"`
 	Port     int        `json:"port,omitempty"`
 	TTL      int64      `json:"ttlMs,omitempty"`
@@ -259,7 +267,13 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		return
 	}
 	defer backend.Close()
-	if sendFrame(conn, meshReply{TargetMS: elapsed().Seconds() * 1000}) != nil {
+	reply := meshReply{TargetMS: elapsed().Seconds() * 1000}
+	handled := false
+	if q.Probe && q.Echo && c == nil {
+		backend.Close()
+		handled = servePeerLoss(conn, reply)
+	}
+	if !handled && sendFrame(conn, reply) != nil {
 		return
 	}
 	if q.Probe {
@@ -309,6 +323,13 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 	defer m.mu.Unlock()
 	v := m.stat(route, via)
 	now := time.Now().Unix()
+	if measure.Source == "retry" && v.Error == "" {
+		return *v
+	}
+	v.Source = measure.Source
+	if measure.Loss != nil {
+		v.Loss = measure.Loss
+	}
 	for host, p := range m.paths[route] {
 		if host != via && p.Active == 0 && now-p.At > 3600 {
 			delete(m.paths[route], host)
@@ -317,6 +338,7 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 	if now-v.At > 300 {
 		v.Failure = 0
 		v.MS = 0
+		v.Jitter = 0
 	}
 	v.At = now
 	v.PeerPort = measure.PeerPort
@@ -338,7 +360,8 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 		if v.MS == 0 {
 			v.MS = ms
 		} else {
-			v.MS = 0.7*v.MS + 0.3*ms
+			v.Jitter = .75*v.Jitter + .25*math.Abs(ms-v.MS)
+			v.MS = .7*v.MS + .3*ms
 		}
 		if mbps > 0 {
 			v.Mbps = mbps
@@ -350,7 +373,11 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 func (m *mesh) active(route, via string, delta int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.stat(route, via).Active += delta
+	v := m.stat(route, via)
+	v.Active += delta
+	if delta > 0 {
+		v.LastUsed = time.Now().UnixNano()
+	}
 }
 func (p pathStat) cost(now int64, large bool) float64 {
 	// Unknown direct paths get a chance first. A short cooldown allows recovery.
@@ -367,7 +394,7 @@ func (p pathStat) cost(now int64, large bool) float64 {
 	if p.Error != "" && p.Via == "" {
 		return 0
 	}
-	score := p.MS + rules.FailureCost*p.Failure
+	score := p.MS + min(p.Jitter, 500)*.5 + rules.FailureCost*p.Failure
 	if p.Via != "" {
 		score += rules.HopCost
 	}
@@ -436,6 +463,7 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 	sort.SliceStable(list, func(i, j int) bool {
 		return m.stat(q.Route, list[i].host).cost(now, compare) < m.stat(q.Route, list[j].host).cost(now, compare)
 	})
+	m.preferRecent(q.Route, list, now, compare)
 	return list
 }
 
@@ -534,6 +562,12 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if q.Light {
+				if v, ok := m.recent(q.Route, e.host, time.Now().Unix()); ok && (!q.Echo || e.host == "" || v.Loss != nil && time.Now().Unix()-v.Loss.At < 300) {
+					results[i] = v
+					return
+				}
+			}
 			start := time.Now()
 			attempt, stop := context.WithTimeout(ctx, 4*time.Second)
 			var measure pathStat
@@ -551,10 +585,14 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 					}
 				}
 			}
+			if measure.Loss != nil {
+				elapsed = time.Duration((measure.LinkMS + measure.TargetMS) * float64(time.Millisecond))
+			}
 			results[i] = m.observe(q.Route, e.host, elapsed, err, speed, measure)
 		}()
 	}
 	wg.Wait()
+	m.retryProbe(q, list, results)
 	sendFrame(conn, meshReply{Paths: results})
 }
 

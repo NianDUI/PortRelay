@@ -118,6 +118,9 @@ func cleanPaths(source map[string]map[string][]pathStat, c config) map[string]ma
 				if x.Error != "" {
 					x.Error = "最近检测失败"
 				}
+				if l := x.Loss; l != nil && (l.Sent != peerPackets || l.At > now+60 || now-l.At >= 600 || l.Arrived > l.Sent || l.Arrived < l.Returned || l.Returned < 0 || l.Median < 0 || l.Median > 60000) {
+					x.Loss = nil
+				}
 				x.Active = 0
 				out[r.Name][h] = append(out[r.Name][h], x)
 			}

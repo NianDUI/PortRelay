@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"portrelay/internal/lan"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,9 @@ func TestDeviceSync(t *testing.T) {
 	if _, e = exchange(ctx, master, a.cert, pair); e == nil {
 		t.Fatal("replay")
 	}
+	if _, err := exchange(ctx, master, a.cert, syncReq{Op: "lanDiscover"}); err == nil {
+		t.Fatal("pending device saw LAN directory")
+	}
 	out := call(master, adminKey, syncReq{Op: "pull"})
 	if len(out.Devices) != 1 || out.Devices[0].Proposal.Routes[0].Name != "phone" {
 		t.Fatal("preview missing")
@@ -96,6 +100,18 @@ func TestDeviceSync(t *testing.T) {
 	out = call(master, a.cert, syncReq{Op: "pull"})
 	if out.Current.Version != 2 || out.Current.Profile.Config.Routes[0].Name != "phone" {
 		t.Fatal("upload")
+	}
+	key, err := lan.Key(filepath.Join(phone, "lan.key"))
+	must(err)
+	card := lanCard{IP: "10.91.1.2", PublicKey: lan.Public(key), Listen: 51821, ID: "spoof", Name: "spoof"}
+	call(master, a.cert, syncReq{Op: "lanPublish", Card: card})
+	cards := call(master, adminKey, syncReq{Op: "lanDiscover"}).Cards
+	if len(cards) != 1 || cards[0].ID != id || cards[0].Name != "phone" || cards[0].PublicKey != card.PublicKey {
+		t.Fatal("wrong directory identity")
+	}
+	call(master, a.cert, syncReq{Op: "lanWithdraw"})
+	if len(call(master, adminKey, syncReq{Op: "lanDiscover"}).Cards) != 0 {
+		t.Fatal("withdrawal failed")
 	}
 	a.local.Pending = true
 	must(a.record(out, "", false))
