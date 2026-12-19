@@ -101,6 +101,7 @@ type mesh struct {
 	probes     chan struct{}
 }
 type meshRequest struct {
+	Packed   bool `json:"deflate1,omitempty"`
 	maxHops  int
 	Chains   []meshChain `json:"chains,omitempty"`
 	Chain    *meshChain  `json:"chain,omitempty"`
@@ -120,6 +121,7 @@ type meshRequest struct {
 	Light    bool        `json:"light,omitempty"`
 }
 type pathStat struct {
+	packed   bool
 	Loss     *peerLoss `json:"loss,omitempty"`
 	LastUsed int64     `json:"-"`
 	Jitter   float64   `json:"jitter,omitempty"`
@@ -140,6 +142,7 @@ type pathStat struct {
 	Active   int       `json:"active"`
 }
 type meshReply struct {
+	Packed   bool       `json:"deflate1,omitempty"`
 	Echo     bool       `json:"echo,omitempty"`
 	Download bool       `json:"download,omitempty"`
 	Port     int        `json:"port,omitempty"`
@@ -280,7 +283,7 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		return
 	}
 	defer backend.Close()
-	reply := meshReply{TargetMS: elapsed().Seconds() * 1000}
+	reply := meshReply{Packed: q.Packed && !q.Probe && !q.UDP, TargetMS: elapsed().Seconds() * 1000}
 	handled := false
 	if q.Probe && q.Echo && c == nil {
 		backend.Close()
@@ -308,7 +311,11 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		servePackets(conn, backend)
 		return
 	}
-	bridge(conn, backend)
+	var stream net.Conn = conn
+	if reply.Packed {
+		stream = pack(conn, nil)
+	}
+	bridge(stream, backend)
 }
 
 func (m *mesh) dial(ctx context.Context, e meshExit, q meshRequest, st *pathStat) (net.Conn, error) {
@@ -543,6 +550,7 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 		}
 		defer remote.Close()
 		reply.Via = e.host
+		reply.Packed = q.Packed
 		if q.Download != "" && e.host == "" {
 			if keys, keyErr := keysForDownload(conn); keyErr == nil {
 				state := conn.(*tls.Conn).ConnectionState()
@@ -564,6 +572,10 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 			return
 		}
 		conn.SetDeadline(time.Time{})
+		// A capable exit decodes the block stream. For a legacy exit, decode here.
+		if reply.Packed && !measure.packed {
+			conn = pack(conn, nil)
+		}
 		m.active(q.Route, e.host, 1)
 		defer m.active(q.Route, e.host, -1)
 		traffic := &meshTraffic{Conn: remote}
@@ -633,7 +645,7 @@ func (p pathStat) label() string {
 	return p.Via + " → 目标"
 }
 func (r *routeState) meshQuery(host string, large bool) meshRequest {
-	q := meshRequest{Route: r.Name, Large: large, maxHops: r.Policy.MaxHops}
+	q := meshRequest{Packed: r.Compress, Route: r.Name, Large: large, maxHops: r.Policy.MaxHops}
 	if r.ServerRoute != "" {
 		q.Route = r.ServerRoute
 	}
@@ -677,6 +689,9 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 		conn.Close()
 		return nil, reply, fmt.Errorf("入口证书不匹配")
 	}
+	if q.Probe {
+		q.Packed = false
+	}
 	q.Signer = fingerprint(cfg.Certificates[0].Certificate[0])
 	q.Until = time.Now().Unix() + 60
 	q.signChains(key, entry)
@@ -698,6 +713,15 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 		return nil, reply, fmt.Errorf("%s", reply.Error)
 	}
 	conn.SetDeadline(time.Time{})
+	if reply.Packed {
+		if !q.Packed {
+			conn.Close()
+			return nil, reply, fmt.Errorf("未协商压缩")
+		}
+		if !reply.Download {
+			return pack(conn, nil), reply, nil
+		}
+	}
 	return conn, reply, nil
 }
 

@@ -29,6 +29,7 @@ const speedRoute = "\x00portrelay-speed-v1"
 const speedLimit = 8 << 20
 
 type route struct {
+	Compress      bool   `json:"compress,omitempty"`
 	Datagram      bool   `json:"datagram,omitempty"`
 	UDPBalance    bool   `json:"udpBalance,omitempty"`
 	Protocol      string `json:"protocol,omitempty"`
@@ -163,6 +164,9 @@ func parseConfig(data []byte) (config, error) {
 		}
 		if c.BondExit && (c.QUIC || r.udp()) {
 			return c, fmt.Errorf("聚合出口仅接受 TCP")
+		}
+		if r.Compress && (c.Mode != "client" || !r.tcp()) {
+			return c, fmt.Errorf("%s: 压缩仅适用于客户端 TCP 映射", r.Name)
 		}
 		if r.Transport != "" && (c.Mode != "client" || (r.Transport != "auto" && r.Transport != "tls")) {
 			return c, fmt.Errorf("%s: transport 仅支持客户端 auto 或 tls", r.Name)
@@ -323,7 +327,11 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 		return
 	}
 	conn.SetDeadline(time.Time{})
-	bridge(conn, backend)
+	var stream net.Conn = conn
+	if conn.ConnectionState().NegotiatedProtocol == packedTLS {
+		stream = pack(conn, nil)
+	}
+	bridge(stream, backend)
 }
 
 type routeState struct {
@@ -349,10 +357,23 @@ type client struct {
 }
 
 func (c *client) connect(ctx context.Context, index int, name string) (net.Conn, error) {
-	dialer := tls.Dialer{Config: c.cfg, NetDialer: &c.dialer}
+	return c.connectData(ctx, index, name, false)
+}
+func (c *client) connectData(ctx context.Context, index int, name string, compress bool) (net.Conn, error) {
+	cfg := c.cfg
+	if compress {
+		cfg = cfg.Clone()
+		cfg.NextProtos = []string{packedTLS, udpALPN}
+	}
+	dialer := tls.Dialer{Config: cfg, NetDialer: &c.dialer}
 	conn, err := dialer.DialContext(ctx, "tcp", c.endpoints[index])
 	if err != nil {
 		return nil, err
+	}
+	if compress && conn.(*tls.Conn).ConnectionState().NegotiatedProtocol == udpALPN {
+		// Legacy UDP listeners cannot parse a TCP header. No route has been sent.
+		conn.Close()
+		return c.connect(ctx, index, name)
 	}
 	end := time.Now().Add(c.dialer.Timeout * 2)
 	if d, ok := ctx.Deadline(); ok && d.Before(end) {
@@ -372,6 +393,9 @@ func (c *client) connect(ctx context.Context, index int, name string) (net.Conn,
 		return nil, targetError(status[0])
 	}
 	conn.SetDeadline(time.Time{})
+	if compress && conn.(*tls.Conn).ConnectionState().NegotiatedProtocol == packedTLS {
+		return pack(conn, nil), nil
+	}
 	return conn, nil
 }
 
@@ -555,6 +579,9 @@ func (c *client) relayTo(ctx context.Context, local net.Conn, r *routeState, hos
 				}
 				raw := remote
 				remote, err = downloadStream(ctx, raw, primary, currentFlow(ctx))
+				if err == nil && reply.Packed {
+					remote = pack(remote, nil)
+				}
 				if err != nil {
 					raw.Close()
 					return false
@@ -567,7 +594,7 @@ func (c *client) relayTo(ctx context.Context, local net.Conn, r *routeState, hos
 				}
 			}
 		} else {
-			remote, err = c.connect(ctx, next, key)
+			remote, err = c.connectData(ctx, next, key, r.Compress)
 		}
 		trace(ctx, c.endpoints[next], start, err)
 		if ctx.Err() == nil {
@@ -638,7 +665,7 @@ func run(path string) error {
 		}
 	}
 	if !c.BondExit {
-		cfg.NextProtos = append(cfg.NextProtos, udpALPN)
+		cfg.NextProtos = append(cfg.NextProtos, packedTLS, udpALPN)
 	}
 	if graph != nil && graph.hub != nil {
 		go graph.hub.mirrorLoop(ctx)

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ const bondAckGroup = 8
 const bondAck = ^uint32(0)
 
 type bondHello struct {
+	Packed          bool `json:"deflate1,omitempty"`
 	weight          float64
 	Role            bulkRole `json:"role,omitempty"`
 	Stable          string
@@ -37,6 +39,7 @@ type bondHello struct {
 	Mbps            float64
 }
 type bondLane struct {
+	packed   bool
 	reported time.Time
 	timing   bondQuality
 	role     bulkRole
@@ -90,7 +93,10 @@ func newLane(conn net.Conn, h bondHello, m *capacity) *bondLane {
 	if h.Host == h.Stable && h.Host != h.Prefer && h.Reserve > 0 && h.Reserve < 100 {
 		reserve = float64(h.Reserve) / 100
 	}
-	return &bondLane{role: h.Role, reserve: reserve, share: h.Mbps, bulk: h.Bulk, preferred: h.Prefer == h.Host, Conn: conn, host: h.Host, meter: m, out: make(chan chunk, 128), done: make(chan struct{}), flushed: make(chan struct{}), rtt: 300 * time.Millisecond, rate: rate * 125000}
+	if h.Packed {
+		conn = &packedConn{Conn: conn, meter: m}
+	}
+	return &bondLane{packed: h.Packed, role: h.Role, reserve: reserve, share: h.Mbps, bulk: h.Bulk, preferred: h.Prefer == h.Host, Conn: conn, host: h.Host, meter: m, out: make(chan chunk, 128), done: make(chan struct{}), flushed: make(chan struct{}), rtt: 300 * time.Millisecond, rate: rate * 125000}
 }
 func (s *bondSession) emit(e bondEvent) {
 	select {
@@ -244,6 +250,12 @@ func (s *bondSession) run(first *bondLane) {
 			peer.ackBytes = 0
 			peer.lastAck = time.Time{}
 		}
+		if l.packed && s.f != nil {
+			s.f.mu.Lock()
+			s.f.packed = true
+			s.f.mu.Unlock()
+			l.Conn.(*packedConn).saved = &s.f.saved
+		}
 		lanes[l.host] = l
 		if s.f != nil {
 			s.f.pathUpdate(l.host, 0, 0, true)
@@ -330,7 +342,9 @@ func (s *bondSession) run(first *bondLane) {
 				gotFin = true
 			}
 			if s.f != nil {
-				item.lane.meter.add(time.Now().Unix(), len(item.data), false)
+				if !item.lane.packed {
+					item.lane.meter.add(time.Now().Unix(), len(item.data), false)
+				}
 				s.f.pathUpdate(item.lane.host, 0, len(item.data), lanes[item.lane.host] == item.lane)
 			}
 			if !item.early {
@@ -389,7 +403,9 @@ func (s *bondSession) run(first *bondLane) {
 					l.lastAck = time.Now()
 				}
 				if s.f != nil {
-					l.meter.add(time.Now().Unix(), len(p.data), true)
+					if !l.packed {
+						l.meter.add(time.Now().Unix(), len(p.data), true)
+					}
 					s.f.pathUpdate(l.host, len(p.data), 0, true)
 				}
 				delete(pending, e.seq)
@@ -444,6 +460,10 @@ func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
 
 	key := struct{ owner, id, route string }{owner, h.ID, h.Route}
 	lane := newLane(conn, h, nil)
+	var ack any = true
+	if h.Packed {
+		ack = "deflate1"
+	}
 	if h.Join {
 		v, ok := exitSessions.Load(key)
 		if !ok {
@@ -451,7 +471,7 @@ func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
 			return
 		}
 		s := v.(*bondSession)
-		if sendFrame(conn, true) != nil {
+		if sendFrame(conn, ack) != nil {
 			return
 		}
 		conn.SetDeadline(time.Time{})
@@ -477,7 +497,7 @@ func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
 		return
 	}
 	defer exitSessions.Delete(key)
-	if sendFrame(conn, true) != nil {
+	if sendFrame(conn, ack) != nil {
 		return
 	}
 	conn.SetDeadline(time.Time{})
@@ -673,7 +693,20 @@ func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) 
 	c.SetDeadline(deadline)
 	var ok bool
 	if err = sendFrame(c, h); err == nil {
-		err = readFrame(c, &ok)
+		var reply json.RawMessage
+		err = readFrame(c, &reply)
+		if err == nil {
+			switch string(reply) {
+			case "true":
+				ok = true
+				h.Packed = false
+			case "false":
+			case `"deflate1"`:
+				ok = h.Packed
+			default:
+				err = errors.New("无效的聚合出口响应")
+			}
+		}
 	}
 	if h.Join && err == nil && !ok {
 		c.Close()
@@ -699,7 +732,7 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	if _, err = rand.Read(id[:]); err != nil {
 		return false
 	}
-	h := bondHello{Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
+	h := bondHello{Packed: r.Compress, Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
 	if h.Route == "" {
 		h.Route = r.Name
 	}
@@ -779,9 +812,15 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	return true
 }
 
+func (l *bondLane) transport() net.Conn {
+	if pc, ok := l.Conn.(*packedConn); ok {
+		return pc.Conn
+	}
+	return l.Conn
+}
 func muxNote(l *bondLane) string {
 	if l != nil {
-		if c, ok := l.Conn.(*pooledStream); ok {
+		if c, ok := l.transport().(*pooledStream); ok {
 			if c.reused {
 				return " · 复用"
 			}

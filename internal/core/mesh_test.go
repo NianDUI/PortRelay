@@ -172,6 +172,7 @@ func TestMeshFallback(t *testing.T) {
 			for _, probe := range []bool{false, true} {
 				x := q
 				x.Probe = probe
+				x.Packed = !probe && i == 1
 				x.signChains(key, nodes[0].Cert)
 				x.Chains = x.Chains[i : i+1]
 				x.Exits = nil
@@ -199,11 +200,18 @@ func TestMeshFallback(t *testing.T) {
 					t.Fatalf("%+v", path)
 				}
 				if !probe {
-					if _, err = c.Write([]byte("test")); err != nil {
+					if x.Packed != reply.Packed {
+						t.Fatal("chain negotiation")
+					}
+					var stream net.Conn = c
+					if reply.Packed {
+						stream = pack(c, nil)
+					}
+					if _, err = stream.Write([]byte("test")); err != nil {
 						t.Fatal(err)
 					}
 					b := make([]byte, 4)
-					if _, err = io.ReadFull(c, b); err != nil || string(b) != "test" {
+					if _, err = io.ReadFull(stream, b); err != nil || string(b) != "test" {
 						t.Fatal(err)
 					}
 				}
@@ -271,7 +279,12 @@ func TestMeshFallback(t *testing.T) {
 	var held net.Conn
 	var port int
 	for i := 0; i < 2; i++ {
-		conn, reply, e := data.connectMesh(context.Background(), 0, query())
+		q := query()
+		q.Packed = i == 1
+		conn, reply, e := data.connectMesh(context.Background(), 0, q)
+		if reply.Packed != q.Packed {
+			t.Fatal("peer negotiation", e)
+		}
 		if e != nil {
 			t.Fatalf("%v %+v", e, reply)
 		}
@@ -448,7 +461,7 @@ func testDownloadSwitch(t *testing.T, helper, anchor *mesh, cfg *tls.Config, via
 	r := &routeState{route: route{Name: "echo", Policy: policy{Traffic: "auto", Large: "bandwidth", Threshold: 8, tuning: defaults}}, pools: []*pool{first, second}, stats: &metrics{}}
 	for _, mode := range []string{"auto", "parallel"} {
 		r.Policy.Download = mode
-		raw, reply, err := first.client.connectMesh(ctx, 0, meshRequest{Route: "echo", Download: mode})
+		raw, reply, err := first.client.connectMesh(ctx, 0, meshRequest{Packed: mode == "parallel", Route: "echo", Download: mode})
 		if err != nil || !reply.Download {
 			t.Fatal("negotiation", reply, err)
 		}
@@ -459,15 +472,22 @@ func testDownloadSwitch(t *testing.T, helper, anchor *mesh, cfg *tls.Config, via
 			t.Fatal(err)
 		}
 		f.downloadStream = stream
+		var transport net.Conn = stream
+		if reply.Packed != (mode == "parallel") {
+			t.Fatal("unexpected compression")
+		}
+		if reply.Packed {
+			transport = pack(stream, &f.saved)
+		}
 		defer stream.Close()
 		transfer := func(size int) {
 			t.Helper()
 			sent := make([]byte, size)
 			rand.Read(sent)
 			done := make(chan error, 1)
-			go func() { _, e := stream.Write(sent); done <- e }()
+			go func() { _, e := transport.Write(sent); done <- e }()
 			got := make([]byte, len(sent))
-			if _, e := io.ReadFull(stream, got); e != nil {
+			if _, e := io.ReadFull(transport, got); e != nil {
 				t.Fatal(e)
 			}
 			if e := <-done; e != nil || !bytes.Equal(got, sent) {

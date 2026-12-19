@@ -222,7 +222,8 @@ func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets
 		return
 	}
 	defer remote.Close()
-	if sendFrame(conn, meshReply{TargetMS: st.TargetMS}) != nil {
+	packed := q.Packed && !q.Probe
+	if sendFrame(conn, meshReply{Packed: packed, TargetMS: st.TargetMS}) != nil {
 		return
 	}
 	if q.Probe {
@@ -244,7 +245,11 @@ func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets
 		return
 	}
 	conn.SetDeadline(time.Time{})
-	bridge(conn, remote)
+	var stream net.Conn = conn
+	if packed && !st.packed {
+		stream = pack(conn, nil)
+	}
+	bridge(stream, remote)
 }
 
 // Consume only data requests. Negotiating a port does not open a target.

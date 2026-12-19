@@ -210,6 +210,11 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 			conn.Close()
 			return nil, fmt.Errorf("下载授权无效")
 		}
+		if reply.Packed && !q.Packed {
+			conn.Close()
+			return nil, fmt.Errorf("出口未协商压缩")
+		}
+		st.packed = reply.Packed
 		st.PeerPort = port
 		st.TargetMS = reply.TargetMS
 		if reply.Echo && q.Probe && q.Echo && port != 0 {

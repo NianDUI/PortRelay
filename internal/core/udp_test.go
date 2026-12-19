@@ -82,11 +82,17 @@ func testKeys(t *testing.T) string {
 }
 
 func testRelay(t *testing.T, dir, target string, quicEnabled bool) relay {
+	return testRelayWithPacking(t, dir, target, quicEnabled, false)
+}
+func testRelayWithPacking(t *testing.T, dir, target string, quicEnabled, packed bool) relay {
 	cfg, err := identity(dir, "server")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.NextProtos = []string{udpALPN}
+	if packed {
+		cfg.NextProtos = append(cfg.NextProtos, packedTLS)
+	}
+	cfg.NextProtos = append(cfg.NextProtos, udpALPN)
 	c := config{Routes: []route{{Name: "echo", Target: target, Protocol: "both"}, {Name: "tcp", Target: target}, {Name: "udp", Target: target, Protocol: "udp"}}}
 	var l net.Listener
 	if quicEnabled {

@@ -53,12 +53,15 @@ func TestMultiplexedBond(t *testing.T) {
 	l := &lease{ctx: ctx, selected: selected}
 	p := &pool{relay: relay{Host: "local"}, client: &client{lease: l}, meter: &capacity{}}
 	dial := func(id byte) net.Conn {
-		lane, e := p.dialBond(ctx, cc.RootCAs, bondHello{ID: string(bytes.Repeat([]byte{id}, 64)), Route: "echo"})
+		lane, e := p.dialBond(ctx, cc.RootCAs, bondHello{Packed: id == 'b', ID: string(bytes.Repeat([]byte{id}, 64)), Route: "echo"})
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, ok := lane.Conn.(*pooledStream); !ok {
+		if _, ok := lane.transport().(*pooledStream); !ok {
 			t.Fatal("multiplexing not negotiated")
+		}
+		if lane.packed != (id == 'b') {
+			t.Fatal("compression negotiation")
 		}
 		left, right := bondPair(t)
 		s := newBond(ctx, left, nil)
@@ -116,7 +119,7 @@ func TestMultiplexedBond(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, ok := lane.Conn.(*pooledStream); ok {
+	if _, ok := lane.transport().(*pooledStream); ok {
 		t.Fatal("unexpected mux")
 	}
 	lane.Close()

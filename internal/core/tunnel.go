@@ -53,6 +53,14 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool, g *mesh) {
 		}
 		return
 	}
+	compressed := header[0] == 7
+	if compressed {
+		qs, ok := conn.(*quicStream)
+		if !ok || qs.session.ConnectionState().TLS.NegotiatedProtocol != packedQUIC {
+			return
+		}
+		header[0] = 6
+	}
 	multi := header[0] == 18
 	udp := header[0] == 17 || multi
 	if (!udp && (udpOnly || header[0] != 6)) || header[1] == 0 {
@@ -114,6 +122,9 @@ func serveTunnel(conn net.Conn, routes []route, udpOnly bool, g *mesh) {
 	}
 	conn.SetDeadline(time.Time{})
 	if !udp {
+		if compressed {
+			conn = pack(conn, nil)
+		}
 		bridge(conn, remote)
 		return
 	}
@@ -247,7 +258,7 @@ func (s *quicServer) Close() error {
 func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *mesh) (*quicServer, error) {
 	// Mesh peer and pairing ALPNs must never weaken the client certificate check.
 	tc := cfg.Clone()
-	tc.NextProtos = []string{quicALPN, datagramALPN}
+	tc.NextProtos = []string{packedQUIC, quicALPN, datagramALPN}
 	tc.GetConfigForClient = nil
 	tc.SessionTicketsDisabled = true
 	if g != nil && g.hub != nil {
@@ -363,6 +374,9 @@ func (p *pool) dialQUICAddress(ctx context.Context, addr, protocol string) (*qui
 	}
 	tc := p.client.cfg.Clone()
 	tc.NextProtos = []string{protocol}
+	if protocol == quicALPN {
+		tc.NextProtos = []string{packedQUIC, quicALPN}
+	}
 	session, err := quic.Dial(ctx, socket, peer, tc, tunnelConfig())
 	if err != nil {
 		socket.Close()
@@ -376,6 +390,9 @@ func (p *pool) tunnel(ctx context.Context, key string, udp, useQUIC bool) (conn 
 	return p.openTunnel(ctx, key, udp, useQUIC, nil)
 }
 func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q *meshRequest) (conn net.Conn, err error) {
+	return p.openStream(ctx, key, udp, useQUIC, q, false)
+}
+func (p *pool) openStream(ctx context.Context, key string, udp, useQUIC bool, q *meshRequest, compress bool) (conn net.Conn, err error) {
 	addr := p.endpoint()
 	limit := p.client.dialer.Timeout
 	if limit <= 0 {
@@ -422,6 +439,9 @@ func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q 
 	defer stop()
 	conn.SetDeadline(time.Now().Add(limit))
 	proto := byte(6)
+	if compress && !udp && useQUIC && conn.(*quicStream).session.ConnectionState().TLS.NegotiatedProtocol == packedQUIC {
+		proto = 7
+	}
 	if udp {
 		proto = 17
 	}
@@ -465,6 +485,9 @@ func (p *pool) openTunnel(ctx context.Context, key string, udp, useQUIC bool, q 
 		return nil, err
 	}
 	conn.SetDeadline(time.Time{})
+	if proto == 7 {
+		return pack(conn, nil), nil
+	}
 	return conn, nil
 }
 func (r *routeState) quicTCP(ctx context.Context, local net.Conn, p *pool) bool {
@@ -472,7 +495,7 @@ func (r *routeState) quicTCP(ctx context.Context, local net.Conn, p *pool) bool 
 		return false
 	}
 	start := time.Now()
-	conn, err := p.tunnel(ctx, r.key(), false, true)
+	conn, err := p.openStream(ctx, r.key(), false, true, nil, r.Compress)
 	r.stats.record("QUIC "+p.endpoint(), start, err)
 	if err != nil {
 		return false

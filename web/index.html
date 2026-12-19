@@ -278,6 +278,7 @@ function transportFields(r,k){
  const select=(label,key,value,choices)=>'<label>'+label+'<select data-path="'+k+'.'+key+'">'+choices.map(([id,text])=>'<option value="'+id+'" '+(id===value?'selected':'')+'>'+text+'</option>').join('')+'</select></label>'
  return select('监听协议','protocol',r.protocol||'tcp',[['tcp','TCP'],['udp','UDP'],['both','TCP + UDP']])+
  select('托管中转传输','transport',r.transport||'tls',[['tls','TCP/TLS'],['auto','自适应 · QUIC 与 TCP/TLS']])+
+ (Object.values(state.rows).some(row=>row.supportsCompression)?'<div id="compressField" class="wide" '+(r.protocol==='udp'?'hidden':'')+'><label class="toggle"><input type="checkbox" data-path="'+k+'.compress" '+(r.compress?'checked':'')+'>压缩托管 TCP 流量</label><p>适合日志等重复文本。加密、影音及含敏感信息的业务建议关闭。对端不支持时自动使用原传输方式。</p></div>':'')+
  '<div id="udpIdleField" '+(!r.protocol||r.protocol==='tcp'?'hidden':'')+'>'+field('UDP 会话空闲超时',k+'.udpIdle',r.udpIdle,'text','60s（1s 至 5m）') +['datagram','udpBalance'].map((key,i)=>'<label class="toggle"><input type="checkbox" data-path="'+k+'.'+key+'" '+(r[key]?'checked':'')+'>'+['优先原生 QUIC DATAGRAM','多节点分配 UDP 会话'][i]+'</label>').join('')+'</div>'
 }
 function render(){
@@ -305,6 +306,8 @@ $('content').oninput=e=>{
  const t=e.target,path=t.dataset.path.split('.'),key=path.pop(),o=path.reduce((v,k)=>v[k],c)
  if(key==='protocol'){
  $('udpIdleField').hidden=t.value==='tcp'
+ if($('compressField'))$('compressField').hidden=t.value==='udp'
+ if(t.value==='udp'){delete o.compress;if($('compressField'))$('compressField').querySelector('input').checked=false}
  if(t.value==='tcp'){delete o.datagram;delete o.udpBalance;$('udpIdleField').querySelectorAll('input[type=checkbox]').forEach(el=>el.checked=false)}
  }
  if((key==='maxHops'||key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]

@@ -14,6 +14,8 @@ import (
 
 type flowKey struct{}
 type flow struct {
+	packed                             bool
+	saved                              atomic.Int64
 	protocol, transport                string
 	sent, received, drops              atomic.Int64
 	bulk                               atomic.Bool
@@ -112,6 +114,8 @@ func trace(ctx context.Context, addr string, start time.Time, err error) {
 }
 
 type flowView struct {
+	Packed       bool       `json:"compressed,omitempty"`
+	Saved        int64      `json:"savedBytes,omitempty"`
 	Protocol     string     `json:"protocol"`
 	Transport    string     `json:"transport,omitempty"`
 	Sent         int64      `json:"sent,omitempty"`
@@ -156,7 +160,7 @@ func (f *flow) view(done, stopped bool) flowView {
 		f.downRate = int64(float64(down-f.prevDown) / dt)
 		f.prevUp, f.prevDown, f.prevTime = up, down, now
 	}
-	v := flowView{Protocol: f.protocol, Transport: f.transport, Sent: f.sent.Load(), Received: f.received.Load(), Drops: f.drops.Load(), Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: f.sideBytes.Load(), SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
+	v := flowView{Packed: f.packed, Saved: f.saved.Load(), Protocol: f.protocol, Transport: f.transport, Sent: f.sent.Load(), Received: f.received.Load(), Drops: f.drops.Load(), Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: f.sideBytes.Load(), SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
 	if !done {
 		v.Bulk = f.bulk.Load()
 		v.MainDownload = f.mainDownload(v.Paths)

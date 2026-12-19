@@ -475,11 +475,24 @@ func (r *routeState) pipe(ctx context.Context, local, remote net.Conn, label str
 		finish := r.stats.begin(label)
 		defer finish()
 		f, _ := ctx.Value(flowKey{}).(*flow)
+		inner := remote
+		packed, compressed := remote.(*packedConn)
+		if compressed {
+			inner = packed.Conn
+		}
+		reader, framed := inner.(*downloadReader)
+		if compressed {
+			packed.meter, packed.framed = meter, framed
+			if f != nil {
+				packed.saved = &f.saved
+			}
+		}
 		if f != nil {
 			f.mu.Lock()
 			f.label.Store(label)
 			f.class.last = time.Now()
-			f.downloadStream, _ = remote.(*downloadReader)
+			f.downloadStream = reader
+			f.packed = compressed
 			if meter != nil {
 				for _, p := range r.pools {
 					if p.meter == meter {
@@ -489,7 +502,7 @@ func (r *routeState) pipe(ctx context.Context, local, remote net.Conn, label str
 				}
 			}
 			f.peer = remote.RemoteAddr().String()
-			if _, ok := remote.(*quicStream); ok {
+			if _, ok := inner.(*quicStream); ok {
 				f.transport = "QUIC"
 			} else if meter != nil && f.node != nil && f.node.Type != "tcp" {
 				f.transport = "TCP/TLS"
@@ -502,7 +515,9 @@ func (r *routeState) pipe(ctx context.Context, local, remote net.Conn, label str
 			f.connected = time.Now().UnixMilli()
 			f.mu.Unlock()
 		}
-		_, framed := remote.(*downloadReader)
+		if compressed {
+			meter = nil
+		}
 		local = counted{framed, meter, f, local, r.stats}
 	}
 	bridge(local, remote)
