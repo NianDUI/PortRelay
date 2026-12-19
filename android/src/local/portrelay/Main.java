@@ -63,7 +63,7 @@ public class Main extends Activity {
    android.graphics.Insets pad=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());v.setPadding(pad.left,pad.top,pad.right,pad.bottom);return insets;
   });
   applyTheme();
-  web.loadUrl(URL+"?android&theme="+(isNight()?"dark":"light")+(new File(getFilesDir(),"sync-local.json").exists()?"#all":"#devices"));
+  web.loadUrl(URL+"?android&lanVPN=1&theme="+(isNight()?"dark":"light")+(new File(getFilesDir(),"sync-local.json").exists()?"#all":"#devices"));
  }
  boolean isNight(){
   return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;

@@ -11,7 +11,7 @@ checked=0
 while read -r host port via || [[ -n $host ]];do
   [[ -n $host && $host != '#'* ]] || continue
   timeout=10
-  if [[ $mode == check && -n $via ]];then
+  if [[ -n $via ]];then
     timeout=20
     if [[ $via == *,* ]];then timeout=35;fi
   fi

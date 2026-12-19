@@ -83,6 +83,16 @@ async function main(){
    }
    return states
   }),[[true,false,false],[true,true,false],[true,false,true],[true,false,false],[true,true,false],[true,false,true],[false,false,false]])
+  assert.deepEqual(await p.evaluate(()=>{
+   const original=location.href
+   try{
+    return [['?android','android'],['?android&lanVPN=1','android'],['?android&lanVPN=1','darwin'],['?lanVPN=1','android']].map(([query,platform])=>{
+     history.replaceState(null,'',query)
+     drawLANStatus({systemPlatform:platform,systemActive:false,systemReady:true})
+     return !document.getElementById('lanSystem').hidden
+    })
+   }finally{history.replaceState(null,'',original)}
+  }),[false,true,false,false])
   await p.fill('#lanIP','')
   await p.click('#lanAllocate')
   await p.waitForFunction(()=>document.querySelector('#lanIP').value==='10.91.1.1')

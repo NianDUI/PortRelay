@@ -1250,7 +1250,8 @@ function drawLANStatus(x){
   !x.systemReady?'启用受管模式并授权至少一条访问规则后，可连接系统网卡。':
   x.systemHelper?(windows?'在同一用户的管理员 PowerShell 中运行，下方进程号随核心重启变化。确认虚拟地址及端口后保持窗口打开。':'在系统终端运行下方命令并核对地址。仅添加对端主机路由，不修改默认网关和 DNS。'):'尚未检测到受保护的系统组件。请由管理员安装已签名的 PortRelay LAN 组件并重启核心。当前可使用本机端口。'
 
- $('lanSystem').hidden=!new URLSearchParams(location.search).has('android')||!Object.hasOwn(x,'systemActive')
+ const shell=new URLSearchParams(location.search)
+ $('lanSystem').hidden=x.systemPlatform!=='android'||!shell.has('android')||shell.get('lanVPN')!=='1'||!Object.hasOwn(x,'systemActive')
  $('lanVPN').textContent=x.systemActive?'断开系统网卡':'连接系统网卡'
  $('lanVPN').dataset.active=x.systemActive?'yes':'no'
  $('lanVPN').disabled=!x.systemActive&&!x.systemReady
