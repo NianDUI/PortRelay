@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-check}
-[[ $mode == check || $mode == apply || $mode == core || $mode == rollback ]] || exit 2
+[[ $mode == check || $mode == apply || $mode == core || $mode == pull || $mode == rollback ]] || exit 2
 remote(){ ssh "${args[@]}" "root@$host" "$@"; }
 state=/opt/portrelay/state/cores
 current(){ remote "cat $state/running.json" </dev/null | python3 -c 'import json,sys;print(int(json.load(sys.stdin)["Build"]))'; }
@@ -15,9 +15,9 @@ while read -r host port via;do
   if [[ $mode == apply ]];then
     PORTRELAY_RELEASE=signed ./scripts/deploy.sh "$host" "$port" "$via" </dev/null
     remote 'systemctl is-active --quiet portrelay && /opt/portrelay/portrelay-linux version' </dev/null
-  elif [[ $mode == core || $mode == rollback ]];then
+  elif [[ $mode == core || $mode == pull || $mode == rollback ]];then
     old=$(current)
-    if [[ $mode == core ]];then
+    if [[ $mode == core || $mode == pull ]];then
       go run ./cmd/release verify
       id=$(python3 -c 'import json,base64;print(int(json.loads(base64.b64decode(json.load(open("dist/release.json"))["Payload"]))["CoreBuild"]))')
       [[ $id =~ ^[0-9]+$ ]]
@@ -27,7 +27,33 @@ while read -r host port via;do
         aarch64|arm64) arch=arm64 ;;
         *) exit 1 ;;
       esac
-      COPYFILE_DISABLE=1 tar -C dist -czf - release.json "portrelay-linux-$arch" | remote "runuser -u portrelay -- sh -ec 'cd $state; tmp=\$(mktemp -d ./stage.XXXXXXXX); tar xzf - -C \$tmp; chmod 700 \$tmp/portrelay-linux-$arch; mv \$tmp/portrelay-linux-$arch core-$id; mv \$tmp/release.json pending.json; rmdir \$tmp'"
+      if [[ $mode == pull ]];then
+        versions=$(go run ./cmd/release verify-github)
+        read -r version _ _ core_id <<< "$versions"
+        [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $core_id == "$id" ]] || exit 1
+        manifest=$(shasum -a 256 dist/release.json | awk '{print $1}')
+        binary=$(shasum -a 256 "dist/portrelay-linux-$arch" | awk '{print $1}')
+        [[ $manifest =~ ^[a-f0-9]{64}$ && $binary =~ ^[a-f0-9]{64}$ ]] || exit 1
+        remote "runuser -u portrelay -- sh -se -- $state $version $id $arch $manifest $binary" <<'PULL'
+set -eu
+umask 077
+cd "$1"
+tmp=$(mktemp -d ./stage.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+base="https://github.com/NianDUI/PortRelay/releases/download/v$2"
+fetch() {
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 --retry 2 "$base/$1" -o "$tmp/$1"
+  printf '%s  %s\n' "$2" "$tmp/$1" | sha256sum -c -
+}
+fetch release.json "$5"
+fetch "portrelay-linux-$4" "$6"
+chmod 700 "$tmp/portrelay-linux-$4"
+mv "$tmp/portrelay-linux-$4" "core-$3"
+mv "$tmp/release.json" pending.json
+PULL
+      else
+        COPYFILE_DISABLE=1 tar -C dist -czf - release.json "portrelay-linux-$arch" | remote "runuser -u portrelay -- sh -ec 'cd $state; tmp=\$(mktemp -d ./stage.XXXXXXXX); tar xzf - -C \$tmp; chmod 700 \$tmp/portrelay-linux-$arch; mv \$tmp/portrelay-linux-$arch core-$id; mv \$tmp/release.json pending.json; rmdir \$tmp'"
+      fi
       signal=USR1
     else
       signal=USR2

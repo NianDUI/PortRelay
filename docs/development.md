@@ -71,6 +71,8 @@ git push origin refs/tags/v1.1.13
 - 仅发布 Go 核心时保持应用 Version 和 Build 不变，在 internal/release/release.go 提升 CoreVersion 与 CoreBuild。执行 scripts/build-core.sh，再执行 scripts/publish-release.sh。应用与核心通信方式变化时递增 CoreAPI 并完整发布。Windows 和 Mac 下载对应平台的独立核心。安卓需要原生升级时另行提升 APK 版本。
 - 已安装管理进程的 Linux 节点可用 scripts/fleet.sh core 顺序投放签名核心，scripts/fleet.sh rollback 切回上一核心。第二个参数可指定只含目标节点的清单。执行前核对清单。管理进程通过 SIGUSR1 和 SIGUSR2 接收切换与回滚请求，按构建号检查结果，失败时停止后续节点操作。scripts/fleet.sh apply 用于完整升级，会重启服务。
 
+当本机到中转节点的上传速度较低时，可在 GitHub 正式发布后运行 `./scripts/fleet.sh pull [节点清单]`。本机需要与公开版本一致的签名 dist，目标节点需要 curl、sha256sum 和 GitHub HTTPS 访问能力。脚本先验证本地签名与文件，再通过 SSH 发送版本、构建号和摘要。节点以 portrelay 用户下载清单及本架构的 Linux 核心。两份摘要均匹配后才提交给管理进程验证签名和切换。仅支持公开发布，无需在节点保存 GitHub 令牌。仅发布到应用内通道时继续使用 `core`。同一节点一次只运行一种升级方式。
+
 ## Android 真机后台验收
 
 使用已授权的 Android 真机和默认管理端口 16380。采样在手机上运行，切换无线网络时无需保持 ADB 连接。记录按开机时长计时，不申请唤醒锁，不修改充电状态、网络或系统电源策略。输出仅含设备类型、构建号、耗电读数、核心进程号、网络类型和网络标识摘要。切网和耗电分别测试，避免高频访问干扰耗电数据。
