@@ -220,6 +220,52 @@ func TestDeviceSync(t *testing.T) {
 		}
 		call(master, a.cert, syncReq{Op: "lanWithdraw"})
 	})
+	t.Run("ManagedPolicy", func(t *testing.T) {
+		pub, err := lan.Key(filepath.Join(admin, "lan.key"))
+		must(err)
+		enroll := syncReq{Op: "lanEnroll", Card: lanCard{IP: call(master, adminKey, syncReq{Op: "lanAllocate"}).Address, PublicKey: lan.Public(pub)}}
+		owner := call(master, adminKey, enroll).LAN
+		enroll.Card.IP = call(master, a.cert, syncReq{Op: "lanAllocate"}).Address
+		if _, err := exchange(ctx, master, a.cert, enroll); err == nil {
+			t.Fatal("duplicate WireGuard identity")
+		}
+		enroll.Card.PublicKey = card.PublicKey
+		member := call(master, a.cert, enroll).LAN
+		if len(member.Members) != 1 || member.Self != id || member.Admin {
+			t.Fatal("member exposed unrelated devices")
+		}
+		q := syncReq{Op: "lanGrant", Base: member.Revision, Rule: lanRule{From: owner.Self, To: id, Port: 8000}}
+		if _, err := exchange(ctx, master, a.cert, q); err == nil {
+			t.Fatal("writer modified permissions")
+		}
+		grant := call(master, adminKey, q)
+		if len(grant.LAN.Rules) != 1 {
+			t.Fatal("no grant")
+		}
+		view := call(master, a.cert, syncReq{Op: "watch"}).LAN
+		if len(view.Members) != 2 || len(view.Rules) != 1 {
+			t.Fatal("watch missing policy")
+		}
+		q.Op = "lanDeny"
+		if _, err := exchange(ctx, master, adminKey, q); err == nil {
+			t.Fatal("stale edit accepted")
+		}
+		q.Base = view.Revision
+		denied := call(master, adminKey, q).LAN
+		if len(denied.Rules) != 0 {
+			t.Fatal("revocation failed")
+		}
+		q.Base = denied.Revision
+		q.Op = "lanGrant"
+		call(master, adminKey, q)
+		call(master, a.cert, syncReq{Op: "lanRelease"})
+		if len(call(master, adminKey, syncReq{Op: "lanPolicy"}).LAN.Rules) != 0 {
+			t.Fatal("address reused with old grants")
+		}
+		enroll.Card.IP = call(master, a.cert, syncReq{Op: "lanAllocate"}).Address
+		q.Base = call(master, a.cert, enroll).LAN.Revision
+		call(master, adminKey, q)
+	})
 	out = call(master, a.cert, syncReq{Op: "pull"})
 	t.Run("RemotePermissions", func(t *testing.T) {
 		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteView", ID: id}); err == nil {
@@ -392,6 +438,7 @@ func TestDeviceSync(t *testing.T) {
 		res := call(master, adminKey, syncReq{Op: "revoke", ID: id})
 		h.Lock()
 		_, reserved := h.data.Addresses[id]
+		reserved = reserved || h.data.LANKeys[id] != "" || len(h.data.LANRules) != 0
 		h.Unlock()
 		if reserved {
 			t.Fatal("revoked member kept address")

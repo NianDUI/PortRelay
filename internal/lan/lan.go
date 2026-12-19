@@ -28,6 +28,7 @@ type Port struct {
 	UDP, Share    bool
 }
 type Config struct {
+	Managed bool `json:",omitempty"`
 	Enabled bool
 	IP      string
 	Listen  uint16
@@ -111,9 +112,32 @@ func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error
 			fmt.Fprintf(&text, "endpoint=%s\npersistent_keepalive_interval=25\n", ep)
 		}
 	}
+	// Bind each shared service once. The allowed peer set is immutable
+	// for the lifetime of this network instance.
+	type service struct {
+		port uint16
+		udp  bool
+	}
+	groups := map[service]map[netip.Addr]bool{}
+	targets := map[service]uint16{}
+	var rules []Port
 	for _, r := range c.Ports {
 		if !ips[r.Peer] || r.Local == 0 || r.Remote == 0 {
 			return nil, fmt.Errorf("请指定已授权设备的虚拟 IP 以及有效端口")
+		}
+		if r.Share {
+			k := service{r.Remote, r.UDP}
+			if targets[k] != 0 && targets[k] != r.Local {
+				return nil, fmt.Errorf("同一虚拟端口不能共享到不同本机服务")
+			}
+			if groups[k] == nil {
+				groups[k] = map[netip.Addr]bool{}
+				targets[k] = r.Local
+				rules = append(rules, r)
+			}
+			groups[k][netip.MustParseAddr(r.Peer)] = true
+		} else {
+			rules = append(rules, r)
 		}
 	}
 	tun, stack, e := netstack.CreateNetTUN([]netip.Addr{local}, nil, 1280)
@@ -129,15 +153,15 @@ func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error
 		n.Close()
 		return nil, e
 	}
-	for _, r := range c.Ports {
-		if e = n.open(ctx, r); e != nil {
+	for _, r := range rules {
+		if e = n.open(ctx, r, groups[service{r.Remote, r.UDP}]); e != nil {
 			n.Close()
 			return nil, e
 		}
 	}
 	return n, nil
 }
-func (n *Network) open(ctx context.Context, r Port) error {
+func (n *Network) open(ctx context.Context, r Port, allowedPeers map[netip.Addr]bool) error {
 	peer := netip.MustParseAddr(r.Peer)
 	local := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), r.Local)
 	remote := netip.AddrPortFrom(peer, r.Remote)
@@ -155,7 +179,7 @@ func (n *Network) open(ctx context.Context, r Port) error {
 	}
 	allowed := func(a net.Addr) bool {
 		addr, e := netip.ParseAddrPort(a.String())
-		return e == nil && (!r.Share || addr.Addr() == peer)
+		return e == nil && (!r.Share || allowedPeers[addr.Addr()])
 	}
 	if r.UDP {
 		var socket net.PacketConn

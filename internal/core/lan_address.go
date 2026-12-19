@@ -24,6 +24,7 @@ func (h *syncHub) lanAddress(id string, release bool) (syncResp, error) {
 	}
 	if release {
 		delete(next.Addresses, id)
+		next.forgetLAN(id)
 	} else {
 		used := map[string]bool{}
 		for _, ip := range next.Addresses {

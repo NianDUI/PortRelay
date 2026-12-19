@@ -55,14 +55,18 @@ type device struct {
 	Until           int64
 }
 type registry struct {
-	Addresses map[string]string `json:",omitempty"`
-	Sequence  int64
-	Nodes     []syncNode
-	Devices   map[string]device
-	History   []revision
-	Paths     map[string]map[string][]pathStat
+	LANKeys     map[string]string `json:",omitempty"`
+	LANRevision int               `json:",omitempty"`
+	LANRules    []lanRule         `json:",omitempty"`
+	Addresses   map[string]string `json:",omitempty"`
+	Sequence    int64
+	Nodes       []syncNode
+	Devices     map[string]device
+	History     []revision
+	Paths       map[string]map[string][]pathStat
 }
 type syncReq struct {
+	Rule     lanRule
 	Snapshot *remoteSnapshot `json:",omitempty"`
 	Kind     string          `json:",omitempty"`
 	Card     lanCard
@@ -78,6 +82,7 @@ type syncReq struct {
 	Paths                      map[string]map[string][]pathStat
 }
 type syncResp struct {
+	LAN                    *lanPolicy      `json:",omitempty"`
 	Address                string          `json:",omitempty"`
 	Released               bool            `json:",omitempty"`
 	HealthOK               bool            `json:",omitempty"`
@@ -424,6 +429,10 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		}
 		return h.remoteOwner(q, now)
 	}
+	switch q.Op {
+	case "lanPolicy", "lanEnroll", "lanGrant", "lanDeny":
+		return h.changeLAN(id, q)
+	}
 	if q.Op == "lanAllocate" || q.Op == "lanRelease" || q.Op == "lanPublish" || q.Op == "lanWithdraw" || q.Op == "lanDiscover" {
 		return h.directory(id, q, now)
 	}
@@ -446,6 +455,9 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	h.seen[id] = now
 	if q.Op == "pull" || q.Op == "watch" {
 		out.Health = h.healthView(now)
+		if h.primary() && h.data.LANKeys[id] != "" {
+			out.LAN = h.policyFor(id, false)
+		}
 	}
 	out.Owner = owner
 	out.Writer = owner || dev.Writer
@@ -570,6 +582,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 			if q.Op == "revoke" {
 				delete(next.Devices, q.ID)
 				delete(next.Addresses, q.ID)
+				next.forgetLAN(q.ID)
 				delete(h.seen, q.ID)
 				delete(h.cards, q.ID)
 				delete(h.remote, q.ID)

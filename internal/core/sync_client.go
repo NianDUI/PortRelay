@@ -67,6 +67,7 @@ type invitation struct {
 	Code string
 }
 type syncAction struct {
+	Rule                                    lanRule
 	Action, Host, Name, Code, ID, Direction string
 	Version, Base                           int
 	Writer, Allow                           bool
@@ -443,6 +444,9 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	q := syncReq{Op: x.Action, ID: x.ID, Base: x.Base, Version: x.Version, Writer: x.Writer}
 	mode := ""
 	switch x.Action {
+	case "lanPolicy", "lanEnroll", "lanGrant", "lanDeny":
+		q.Rule = x.Rule
+		return a.lanPolicyCommand(ctx, q)
 	case "previewNodes", "refreshNodes":
 		return a.refreshNodes(ctx, x)
 	case "lanAllocate", "lanRelease", "lanPublish", "lanWithdraw", "lanDiscover":
@@ -551,6 +555,9 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 	}
 	if err != nil {
 		a.seq = 0
+		if res.Error != "" {
+			a.m.setLANPolicy(nil)
+		}
 		if res.Error == "" && !a.local.Pending {
 			for _, n := range a.local.Nodes[1:] {
 				rep, e := exchange(ctx, n, a.cert, syncReq{Op: "pull"})
@@ -566,6 +573,7 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		a.mu.Lock()
 		a.health = res.Health
 		a.mu.Unlock()
+		a.m.setLANPolicy(res.LAN)
 	}
 	if q.Snapshot != nil && res.Request != nil {
 		a.remoteResponse(res.Request)

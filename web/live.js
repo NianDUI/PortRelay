@@ -1220,15 +1220,85 @@ function lanRow(peer,x={}){
 }
 $('addPeer').onclick=()=>lanRow(true)
 $('addPort').onclick=()=>lanRow(false)
+let lanAccess=null,lanBusy=false
+async function refreshLANStatus(){
+ const r=await fetch('/api/lan',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
+ if(r.ok)drawLANStatus(await r.json())
+}
+function drawLANStatus(x){
+ $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中 · '+(x.allowed??x.config.Ports?.length??0)+' 条生效规则':'虚拟网络未启用')
+}
+function renderLANAccess(p){
+ lanAccess=p
+ const members=p?.Members||[],rules=p?.Rules||[]
+ const names=new Map(members.map(m=>[m.ID,m.Name+' · '+m.IP]))
+ $('lanAdmin').hidden=!p?.Admin
+ $('lanMembers').replaceChildren()
+ $('lanPermissions').replaceChildren()
+ for(const sel of ['lanFrom','lanTo']){
+  const el=$(sel),old=el.value
+  el.replaceChildren(...members.map(m=>new Option(names.get(m.ID),m.ID)))
+  if(names.has(old))el.value=old
+  else if(sel==='lanTo'&&members.length>1)el.selectedIndex=1
+ }
+ for(const member of members){
+  const row=document.createElement('p')
+  row.style.overflowWrap='anywhere'
+  row.textContent=(member.ID===p.Self?'本机 · ':'')+names.get(member.ID)+' · '+member.PublicKey
+  $('lanMembers').append(row)
+ }
+ for(const rule of rules){
+  const row=document.createElement('div')
+  row.className='remoteLine'
+  const label=document.createElement('span')
+  label.textContent=names.get(rule.From)+' → '+names.get(rule.To)+' · '+(rule.UDP?'UDP':'TCP')+' '+rule.Port
+  row.append(label)
+  if(p.Admin){
+   const del=document.createElement('button')
+   del.textContent='撤销'
+   del.onclick=()=>{if(confirm('撤销 '+label.textContent+' 的访问授权？'))lanPolicyAction('lanDeny',rule)}
+   row.append(del)
+  }
+  $('lanPermissions').append(row)
+ }
+ $('lanGrant').disabled=members.length<2
+ $('lanPolicyNote').textContent=p?(names.has(p.Self)?'本机已登记':'本机未登记')+' · '+rules.length+' 条授权'+(p.Admin&&members.length<2?' · 请先在两台设备上登记公钥':''):''
+}
+async function lanPolicyAction(action,rule){
+ if(lanBusy)return
+ lanBusy=true
+ $('lanPolicyNote').textContent='正在同步权限…'
+ try{
+  const result=await remoteAPI({Action:action,Rule:rule,Base:lanAccess?.Revision||0})
+  renderLANAccess(JSON.parse(result.policy))
+  await refreshLANStatus()
+ }catch(e){$('lanPolicyNote').textContent=e.message}
+ finally{lanBusy=false}
+}
+$('lanPolicy').onclick=()=>lanPolicyAction('lanPolicy')
+$('lanEnroll').onclick=()=>{
+ if(confirm('将已保存的虚拟 IP 和本机 WireGuard 公钥登记到配置中心？管理设备和获授权对端可查看，释放地址时移除。'))lanPolicyAction('lanEnroll')
+}
+$('lanGrant').onclick=()=>{
+ const rule={From:$('lanFrom').value,To:$('lanTo').value,Port:Number($('lanVirtualPort').value),UDP:$('lanProtocol').value==='udp'}
+ if(!rule.From||!rule.To||rule.From===rule.To||!Number.isInteger(rule.Port)||rule.Port<1||rule.Port>65535){
+  $('lanPolicyNote').textContent='请选择两台不同设备和有效的虚拟端口'
+  return
+ }
+ if(confirm('请核对双方设备公钥。允许所选设备访问此虚拟端口？'))lanPolicyAction('lanGrant',rule)
+}
+let savedManaged=false
 async function lanSettings(save){
  const read=id=>[...$(id).children].map(el=>Object.fromEntries([...el.querySelectorAll('[data-lan]')].map(x=>[x.dataset.lan,x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value.trim()])))
- const cfg={Enabled:$('lanEnabled').checked,IP:$('lanIP').value.trim(),Listen:Number($('lanPort').value),Peers:read('lanPeers'),Ports:read('lanPorts')}
+ const cfg={Managed:$('lanManaged').checked,Enabled:$('lanEnabled').checked,IP:$('lanIP').value.trim(),Listen:Number($('lanPort').value),Peers:read('lanPeers'),Ports:read('lanPorts')}
+ if(save&&savedManaged&&!cfg.Managed&&!confirm('关闭受管模式后，仅按本机设置开放端口，中心撤销将不再生效。继续？'))return
  $('lanOpen').disabled=$('lanSave').disabled=true
  try{
   const res=await fetch('/api/lan'+(save?'?save=1':''),{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(save?cfg:{})})
   if(!res.ok)throw Error(await res.text())
   const x=await res.json(),c=x.config
-  $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中':'虚拟网络未启用')
+  drawLANStatus(x)
+  savedManaged=$('lanManaged').checked=!!c.Managed
   $('lanKey').value=x.publicKey;$('lanIP').value=c.IP||'10.91.1.1';$('lanPort').value=c.Listen||51820;$('lanEnabled').checked=c.Enabled
   $('lanPeers').replaceChildren();$('lanPorts').replaceChildren()
   for(const p of c.Peers||[])lanRow(true,p)
@@ -1242,7 +1312,7 @@ for(const action of ['lanAllocate','lanRelease'])$(action).onclick=async()=>{
  $('lanAllocate').disabled=$('lanRelease').disabled=$('lanSave').disabled=true
  try{
   const result=await remoteAPI({Action:action})
-  if(release){msg.textContent=result.status;return}
+  if(release){renderLANAccess(null);msg.textContent=result.status;return}
   if(!result.address)throw Error('配置中心未返回地址')
   if([...$('lanPeers').querySelectorAll('[data-lan="IP"]')].some(el=>el.value.trim()===result.address))throw Error('分配地址与已配置的对端冲突，请先核对可信设备列表')
   $('lanIP').value=result.address

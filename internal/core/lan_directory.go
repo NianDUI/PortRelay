@@ -102,6 +102,7 @@ func (a *syncAgent) lanDiscovery(ctx context.Context, q syncReq) (map[string]str
 		return map[string]string{"address": ip.String()}, nil
 	}
 	if q.Op == "lanRelease" && reply.Released {
+		a.m.setLANPolicy(nil)
 		return map[string]string{"status": "已释放地址并撤回名片"}, nil
 	}
 	if reply.Cards == nil {

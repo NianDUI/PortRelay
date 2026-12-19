@@ -54,13 +54,22 @@ func TestPair(t *testing.T) {
 	port, local := free(t), free(t)
 	addr := func(p uint16) string { return fmt.Sprintf("127.0.0.1:%d", p) }
 	left, right := "10.91.1.1", "10.91.1.2"
-	x := Config{true, left, port, []Peer{{right, Public(b), ""}}, []Port{{right, dest, 8000, false, true}, {right, dest, 8000, true, true}}}
-	y := Config{true, right, free(t), []Peer{{left, Public(a), addr(port)}}, []Port{{left, local, 8000, false, false}, {left, local, 8000, true, false}}}
+	third, e := Key(t.TempDir() + "/key")
+	if e != nil {
+		t.Fatal(e)
+	}
+	x := Config{Enabled: true, IP: left, Listen: port, Peers: []Peer{{right, Public(b), ""}, {"10.91.1.3", Public(third), ""}}, Ports: []Port{{right, dest, 8000, false, true}, {right, dest, 8000, true, true}, {"10.91.1.3", dest, 8000, false, true}, {"10.91.1.3", dest, 8000, true, true}}}
+	y := Config{Enabled: true, IP: right, Listen: free(t), Peers: []Peer{{left, Public(a), addr(port)}}, Ports: []Port{{left, local, 8000, false, false}, {left, local, 8000, true, false}}}
 	bad := x
-	bad.Ports = []Port{{"10.91.1.3", dest, 8000, false, true}}
+	bad.Ports = []Port{{"10.91.1.4", dest, 8000, false, true}}
 	if n, e := Start(t.Context(), bad, a); e == nil {
 		n.Close()
 		t.Fatal("untrusted peer")
+	}
+	bad.Ports = []Port{{right, 1001, 8000, false, true}, {"10.91.1.3", 1002, 8000, false, true}}
+	if n, e := Start(t.Context(), bad, a); e == nil {
+		n.Close()
+		t.Fatal("ambiguous service accepted")
 	}
 	s, e := Start(t.Context(), x, a)
 	if e != nil {
