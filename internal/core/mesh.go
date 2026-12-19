@@ -28,9 +28,25 @@ const meshALPN = "portrelay-mesh/1"
 const exitALPN = "portrelay-exit/1"
 const meshProbeBytes = 512 << 10
 
-// A manual probe used to spend up to 4s dialing and another 4s reading.
-// Share the same upper bound so fast handshakes leave more time for data.
+// Legacy clients wait 12s for a reply. Only clients that opt in to a
+// longer reply window may extend an active transfer past the original 8s.
 const meshProbeBudget = 8 * time.Second
+const meshProbeLimit = 14 * time.Second
+const meshProbeStep = 2 * time.Second
+
+func (q meshRequest) probeLimit() time.Duration {
+	if q.Probe && !q.Light && q.ProgressProbe {
+		return meshProbeLimit
+	}
+	return meshProbeBudget
+}
+
+func (q meshRequest) dialLimit(chain bool) time.Duration {
+	if chain && q.probeLimit() > meshProbeBudget {
+		return 6 * time.Second
+	}
+	return 4 * time.Second
+}
 
 const maxExits = 3
 
@@ -105,24 +121,25 @@ type mesh struct {
 	probes     chan struct{}
 }
 type meshRequest struct {
-	Packed   bool `json:"deflate1,omitempty"`
-	maxHops  int
-	Chains   []meshChain `json:"chains,omitempty"`
-	Chain    *meshChain  `json:"chain,omitempty"`
-	Echo     bool        `json:"echo,omitempty"`
-	UDP      bool        `json:"udp,omitempty"`
-	Download string      `json:"download,omitempty"`
-	NeedPort bool        `json:"needPort,omitempty"`
-	Signer   string      `json:"signer,omitempty"`
-	entryPin []byte
-	Route    string `json:"route"`
-	Target   string `json:"target,omitempty"`
-	Until    int64
-	Token    []byte
-	Exits    []candidate `json:"exits,omitempty"`
-	Large    bool        `json:"large,omitempty"`
-	Probe    bool        `json:"probe,omitempty"`
-	Light    bool        `json:"light,omitempty"`
+	Packed        bool `json:"deflate1,omitempty"`
+	maxHops       int
+	Chains        []meshChain `json:"chains,omitempty"`
+	Chain         *meshChain  `json:"chain,omitempty"`
+	Echo          bool        `json:"echo,omitempty"`
+	UDP           bool        `json:"udp,omitempty"`
+	Download      string      `json:"download,omitempty"`
+	NeedPort      bool        `json:"needPort,omitempty"`
+	Signer        string      `json:"signer,omitempty"`
+	entryPin      []byte
+	Route         string `json:"route"`
+	Target        string `json:"target,omitempty"`
+	Until         int64
+	Token         []byte
+	Exits         []candidate `json:"exits,omitempty"`
+	Large         bool        `json:"large,omitempty"`
+	Probe         bool        `json:"probe,omitempty"`
+	Light         bool        `json:"light,omitempty"`
+	ProgressProbe bool        `json:"progressProbe,omitempty"`
 }
 type probeFailure struct {
 	Bytes    int64  `json:"bytes"`
@@ -285,7 +302,7 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		session.attach(conn)
 		return
 	}
-	probeDeadline := time.Now().Add(meshProbeBudget)
+	probeDeadline := time.Now().Add(q.probeLimit())
 	elapsed := startMeasurement()
 	network := "tcp"
 	if q.UDP {
@@ -628,12 +645,26 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	reply.Error = "入口及候选出口均未连接目标"
 	sendFrame(conn, reply)
 }
-func readMeshProbe(c net.Conn, deadline time.Time) (float64, *probeFailure) {
+func readMeshProbe(c net.Conn, deadline, limit time.Time) (float64, *probeFailure) {
 	start := startMeasurement()
 	err := c.SetReadDeadline(deadline)
 	var n int64
-	if err == nil {
-		n, err = io.CopyN(io.Discard, c, meshProbeBytes)
+	// A stalled path gets no extension. Renew only after a complete block,
+	// never beyond the absolute scan limit, even if bytes keep trickling in.
+	for err == nil && n < meshProbeBytes {
+		var got int64
+		got, err = io.CopyN(io.Discard, c, 32<<10)
+		n += got
+		if err == nil && n < meshProbeBytes && deadline.Before(limit) {
+			next := time.Now().Add(meshProbeStep)
+			if limit.Before(next) {
+				next = limit
+			}
+			if next.After(deadline) {
+				deadline = next
+				err = c.SetReadDeadline(deadline)
+			}
+		}
 	}
 	elapsed := start()
 	if speed := measuredMbps(n, elapsed); err == nil && speed > 0 {
@@ -654,9 +685,13 @@ func readMeshProbe(c net.Conn, deadline time.Time) (float64, *probeFailure) {
 func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 	var wg sync.WaitGroup
 	results := make([]pathStat, len(list))
-	ctx, cancel := context.WithTimeout(context.Background(), meshProbeBudget)
+	began := time.Now()
+	deadline, limit := began.Add(meshProbeBudget), began.Add(q.probeLimit())
+	ctx, cancel := context.WithDeadline(context.Background(), limit)
 	defer cancel()
-	deadline, _ := ctx.Deadline()
+	if limit.After(deadline) {
+		conn.SetWriteDeadline(limit.Add(time.Second))
+	}
 	for i, e := range list {
 		wg.Add(1)
 		go func() {
@@ -668,7 +703,7 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 				}
 			}
 			start := time.Now()
-			attempt, stop := context.WithTimeout(ctx, 4*time.Second)
+			attempt, stop := context.WithTimeout(ctx, q.dialLimit(e.chain != nil))
 			var measure pathStat
 			c, err := m.dial(attempt, e, q, &measure)
 			stop()
@@ -677,7 +712,7 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 			if err == nil {
 				defer c.Close()
 				if e.host != "" && !q.Light {
-					speed, measure.SpeedFailure = readMeshProbe(c, deadline)
+					speed, measure.SpeedFailure = readMeshProbe(c, deadline, limit)
 					measure.SpeedIncomplete = measure.SpeedFailure != nil
 				}
 			}
@@ -744,6 +779,7 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 		return nil, reply, fmt.Errorf("入口证书不匹配")
 	}
 	if q.Probe {
+		q.ProgressProbe = !q.Light
 		q.Packed = false
 	}
 	q.Signer = fingerprint(cfg.Certificates[0].Certificate[0])
@@ -754,7 +790,7 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 	}
 	unhook := context.AfterFunc(ctx, func() { conn.Close() })
 	defer unhook()
-	conn.SetDeadline(time.Now().Add(12 * time.Second))
+	conn.SetDeadline(time.Now().Add(max(12*time.Second, q.probeLimit()+2*time.Second)))
 	if err = sendFrame(conn, q); err == nil {
 		err = readFrame(conn, &reply)
 	}

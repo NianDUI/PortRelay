@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -172,6 +173,7 @@ func TestMeshFallback(t *testing.T) {
 			for _, probe := range []bool{false, true} {
 				x := q
 				x.Probe = probe
+				x.ProgressProbe = probe && i == 0
 				x.Packed = !probe && i == 1
 				x.signChains(key, nodes[0].Cert)
 				x.Chains = x.Chains[i : i+1]
@@ -480,7 +482,7 @@ func TestMeshFallback(t *testing.T) {
 		t.Fatal(res)
 	}
 	t.Run("SlowProbe", func(t *testing.T) {
-		// 512 KiB over a steady ~0.93 Mbps link needs more than four seconds.
+		// 512 KiB over a steady ~0.49 Mbps link needs more than eight seconds.
 		// Use a separate TLS listener so no real relay or device is involved.
 		l := listen()
 		defer l.Close()
@@ -498,7 +500,7 @@ func TestMeshFallback(t *testing.T) {
 			}
 			block := make([]byte, 32768)
 			for i := 0; i < meshProbeBytes; i += len(block) {
-				time.Sleep(280 * time.Millisecond)
+				time.Sleep(540 * time.Millisecond)
 				if _, err := stream.Write(block); err != nil {
 					return
 				}
@@ -516,7 +518,7 @@ func TestMeshFallback(t *testing.T) {
 			if p.Via == "" {
 				continue
 			}
-			if p.Error != "" || p.SpeedIncomplete || p.Mbps <= 0 || p.Mbps > 1.1 || p.SpeedAt != p.At {
+			if p.Error != "" || p.SpeedIncomplete || p.Mbps <= 0 || p.Mbps > 0.6 || p.SpeedAt != p.At {
 				t.Fatalf("slow transfer: %+v", p)
 			}
 			return
@@ -751,10 +753,67 @@ func TestMeshProbePartial(t *testing.T) {
 					exit.Close()
 				}
 			}()
-			speed, f := readMeshProbe(entry, time.Now().Add(250*time.Millisecond))
+			speed, f := readMeshProbe(entry, time.Now().Add(250*time.Millisecond), time.Time{})
 			if speed != 0 || f == nil || f.Bytes != 32768 || f.Expected != meshProbeBytes || f.Reason != tc.want {
 				t.Fatalf("incomplete data counted as speed or wrong cause: %v %+v", speed, f)
 			}
+		})
+	}
+}
+
+func TestMeshProgressWindow(t *testing.T) {
+	manual := meshRequest{Probe: true, ProgressProbe: true}
+	if manual.dialLimit(true) != 6*time.Second || manual.dialLimit(false) != 4*time.Second || manual.probeLimit() != 14*time.Second {
+		t.Fatal("manual probe limits")
+	}
+	for _, q := range []meshRequest{{Probe: true}, {Probe: true, Light: true, ProgressProbe: true}, {ProgressProbe: true}} {
+		if q.dialLimit(true) != 4*time.Second || q.probeLimit() != 8*time.Second {
+			t.Fatal("unexpected extension", q)
+		}
+	}
+	for _, tc := range []struct {
+		name                   string
+		initialDelay, interval time.Duration
+		blocks                 int
+		want                   time.Duration
+	}{
+		{"previously-partial", 2200 * time.Millisecond, 700 * time.Millisecond, 16, 13400 * time.Millisecond},
+		{"trickle", 0, 1100 * time.Millisecond, 12, 14 * time.Second},
+		{"stopped", 0, 700 * time.Millisecond, 10, 9 * time.Second},
+		{"no-data", 0, 0, 0, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entry, mid := net.Pipe()
+				upstream, exit := net.Pipe()
+				defer entry.Close()
+				defer mid.Close()
+				defer upstream.Close()
+				defer exit.Close()
+				began := time.Now()
+				limit := began.Add(manual.probeLimit())
+				time.Sleep(tc.initialDelay)
+				go writeMeshProbe(mid, upstream, limit)
+				go func() {
+					for i := 0; i < tc.blocks; i++ {
+						time.Sleep(tc.interval)
+						if _, err := exit.Write(make([]byte, 32<<10)); err != nil {
+							return
+						}
+					}
+				}()
+				speed, f := readMeshProbe(entry, began.Add(meshProbeBudget), limit)
+				if elapsed := time.Since(began); elapsed != tc.want {
+					t.Fatalf("elapsed %v want %v: %+v", elapsed, tc.want, f)
+				}
+				if tc.blocks == 16 {
+					if speed <= 0 || f != nil {
+						t.Fatalf("slow complete probe: %v %+v", speed, f)
+					}
+				} else if speed != 0 || f == nil || f.Bytes != int64(tc.blocks)<<15 || f.Reason != "读取超时" {
+					t.Fatalf("incomplete probe: %v %+v", speed, f)
+				}
+			})
 		})
 	}
 }

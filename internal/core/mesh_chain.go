@@ -203,8 +203,13 @@ func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets
 	if c != nil || !m.consumeChain(q) {
 		return
 	}
-	probeDeadline := time.Now().Add(meshProbeBudget)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	probeDeadline := time.Now().Add(q.probeLimit())
+	// The initial TLS deadline includes the handshake. A signed manual
+	// probe may still need the full downstream dial window before replying.
+	if q.probeLimit() > meshProbeBudget {
+		conn.SetWriteDeadline(probeDeadline)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), q.dialLimit(true))
 	defer cancel()
 	var remote net.Conn
 	var err error
