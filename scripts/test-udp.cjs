@@ -75,13 +75,14 @@ async function main(){
    const states=[]
    for(const [platform,ready,active,helper] of [
     ['darwin',false,false,true],['darwin',true,false,true],
-    ['darwin',true,true,true],['darwin',true,false,false],['',false,false,false]
+    ['darwin',true,true,true],['darwin',true,false,false],['windows',true,false,true],['windows',true,true,true],['',false,false,false]
    ]){
-    drawLANStatus({systemHelper:helper,systemPlatform:platform,active:true,allowed:1,systemReady:ready,systemActive:active})
-    states.push(['lanMac','lanMacConnect','lanMacDisconnect'].map(id=>!!document.getElementById(id).getClientRects().length))
+    drawLANStatus({systemPID:1212,systemHelper:helper,systemPlatform:platform,active:true,allowed:1,systemReady:ready,systemActive:active})
+    if(platform==='windows'&&!active&&!document.getElementById('lanDesktopConnect').textContent.endsWith('PortRelayLAN.exe" 1212'))throw Error('Windows helper command')
+    states.push(['lanDesktop','lanDesktopConnect','lanDesktopDisconnect'].map(id=>!!document.getElementById(id).getClientRects().length))
    }
    return states
-  }),[[true,false,false],[true,true,false],[true,false,true],[true,false,false],[false,false,false]])
+  }),[[true,false,false],[true,true,false],[true,false,true],[true,false,false],[true,true,false],[true,false,true],[false,false,false]])
   await p.fill('#lanIP','')
   await p.click('#lanAllocate')
   await p.waitForFunction(()=>document.querySelector('#lanIP').value==='10.91.1.1')

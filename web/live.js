@@ -1231,21 +1231,24 @@ async function refreshLANStatus(){
  if(r.ok)drawLANStatus(await r.json())
 }
 $('lanVPN').onclick=()=>location.href=$('lanVPN').dataset.active==='yes'?'portrelay://lan-off':'portrelay://lan-on'
-$('lanMacDisconnect').onclick=async()=>{
- $('lanMacError').textContent=''
+$('lanDesktopDisconnect').onclick=async()=>{
+ $('lanDesktopError').textContent=''
  try{
   const r=await fetch('/api/lan?detach=1',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
   if(!r.ok)throw Error(await r.text())
   drawLANStatus(await r.json())
- }catch(e){$('lanMacError').textContent=e.message}
+ }catch(e){$('lanDesktopError').textContent=e.message}
 }
 function drawLANStatus(x){
- $('lanMac').hidden=x.systemPlatform!=='darwin'
- $('lanMacConnect').hidden=!x.systemHelper||!x.systemReady||x.systemActive
- $('lanMacDisconnect').hidden=!x.systemActive
- $('lanMacHint').textContent=x.systemActive?'系统网卡已连接 · 仅路由获授权的虚拟 IP。断开后仍可使用本机端口。':
-  !x.systemReady?'启用受管模式并授权至少一条访问规则后，可连接 macOS 系统网卡。':
-  x.systemHelper?'在系统终端运行下方命令并核对地址。仅添加对端主机路由，不修改默认网关和 DNS。':'尚未检测到受保护的系统组件。请由管理员安装已签名的 PortRelay LAN 组件并重启核心。当前可使用本机端口。'
+ const windows=x.systemPlatform==='windows'
+ const validPID=Number.isSafeInteger(x.systemPID)&&x.systemPID>0&&x.systemPID<=4294967295
+ $('lanDesktop').hidden=!windows&&x.systemPlatform!=='darwin'
+ $('lanDesktopConnect').textContent=windows?(validPID?'& "$env:ProgramFiles\\PortRelay LAN\\PortRelayLAN.exe" '+x.systemPID:''):'sudo -k -- /Library/PrivilegedHelperTools/local.portrelay.lan'
+ $('lanDesktopConnect').hidden=!x.systemHelper||!x.systemReady||x.systemActive||(windows&&!validPID)
+ $('lanDesktopDisconnect').hidden=!x.systemActive
+ $('lanDesktopHint').textContent=x.systemActive?'系统网卡已连接 · 仅路由获授权的虚拟 IP。断开后仍可使用本机端口。':
+  !x.systemReady?'启用受管模式并授权至少一条访问规则后，可连接系统网卡。':
+  x.systemHelper?(windows?'在同一用户的管理员 PowerShell 中运行，下方进程号随核心重启变化。确认虚拟地址及端口后保持窗口打开。':'在系统终端运行下方命令并核对地址。仅添加对端主机路由，不修改默认网关和 DNS。'):'尚未检测到受保护的系统组件。请由管理员安装已签名的 PortRelay LAN 组件并重启核心。当前可使用本机端口。'
 
  $('lanSystem').hidden=!new URLSearchParams(location.search).has('android')||!Object.hasOwn(x,'systemActive')
  $('lanVPN').textContent=x.systemActive?'断开系统网卡':'连接系统网卡'

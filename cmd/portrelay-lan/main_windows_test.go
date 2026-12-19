@@ -1,0 +1,201 @@
+//go:build windows && amd64
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
+	"portrelay/internal/lan"
+	"portrelay/internal/winlan"
+)
+
+func TestNativePipe(t *testing.T) {
+	l, e := winlan.Listen()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	go func() {
+		c, e := l.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		io.Copy(c, c)
+	}()
+	c, e := winlan.Connect(uint32(os.Getpid()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(time.Second * 3))
+	if _, e = c.Write([]byte{4}); e != nil {
+		t.Fatal(e)
+	}
+	var b [1]byte
+	if _, e = io.ReadFull(c, b[:]); e != nil || b[0] != 4 {
+		t.Fatal(b, e)
+	}
+}
+
+// This opt-in test runs only on a disposable hosted Windows runner. It
+// never touches the user's desktop, configuration, certificates or VPN.
+func TestIsolatedWintun(t *testing.T) {
+	if os.Getenv("PORTRELAY_WINTUN_TEST") != "isolated" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("disposable Windows runner only")
+	}
+	dll, e := verifiedDLL()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer dll.Close()
+	p := winlan.Plan{Local: netip.MustParseAddr("10.91.1.242")}
+	remote := netip.MustParseAddr("10.91.1.243")
+	for _, udp := range []bool{false, true} {
+		p.Services = append(p.Services, winlan.Service{Peer: remote, Port: 8000, UDP: udp})
+	}
+	if e = checkRoutes(p); e != nil {
+		t.Fatal(e)
+	}
+	listener, e := winlan.Listen()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, e := listener.Accept()
+		if e != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- c
+	}()
+	helper, e := winlan.Connect(uint32(os.Getpid()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer helper.Close()
+	worker := <-accepted
+	if worker == nil {
+		t.Fatal("cannot accept named pipe")
+	}
+	defer worker.Close()
+	if e = winlan.CheckHelper(worker); e != nil {
+		t.Fatal(e)
+	}
+	tcp, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tcp.Close()
+	udp, e := net.ListenPacket("udp4", tcp.Addr().String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer udp.Close()
+	go func() {
+		c, e := tcp.Accept()
+		if e == nil {
+			defer c.Close()
+			io.Copy(c, c)
+		}
+	}()
+	go func() {
+		var b [1200]byte
+		n, addr, e := udp.ReadFrom(b[:])
+		if e == nil {
+			udp.WriteTo(b[:n], addr)
+		}
+	}()
+	free := func() uint16 {
+		l, e := net.ListenPacket("udp4", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer l.Close()
+		return uint16(l.LocalAddr().(*net.UDPAddr).Port)
+	}
+	a, e := lan.Key(filepath.Join(t.TempDir(), "key"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := lan.Key(filepath.Join(t.TempDir(), "key"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	server := lan.Config{Managed: true, Enabled: true, IP: remote.String(), Listen: free(), Peers: []lan.Peer{{IP: p.Local.String(), PublicKey: lan.Public(b)}}}
+	for _, s := range p.Services {
+		server.Ports = append(server.Ports, lan.Port{Peer: p.Local.String(), Local: uint16(tcp.Addr().(*net.TCPAddr).Port), Remote: s.Port, UDP: s.UDP, Share: true})
+	}
+	s, e := lan.Start(t.Context(), server, a)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	client := lan.Config{Enabled: true, Managed: true, IP: p.Local.String(), Listen: free(), Peers: []lan.Peer{{IP: remote.String(), PublicKey: lan.Public(a), Endpoint: fmt.Sprintf("127.0.0.1:%d", server.Listen)}}}
+	for _, svc := range p.Services {
+		client.Ports = append(client.Ports, lan.Port{Peer: remote.String(), Local: free(), Remote: svc.Port, UDP: svc.UDP})
+	}
+	w, e := lan.StartWithInterface(t.Context(), client, b, func(netip.Addr, []netip.Addr, int) (tun.Device, error) { return winlan.NewDevice(worker), nil })
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer w.Close()
+	dev, e := openAdapter(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	done := make(chan error, 1)
+	go func() { done <- winlan.Bridge(dev, winlan.NewDevice(helper), p) }()
+	if checkRoutes(p) == nil {
+		t.Fatal("duplicate adapter plan allowed")
+	}
+	for _, proto := range []string{"tcp4", "udp4"} {
+		c, e := net.DialTimeout(proto, remote.String()+":8000", 6*time.Second)
+		if e != nil {
+			t.Fatal(proto, e)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		if host, _, _ := net.SplitHostPort(c.LocalAddr().String()); host != p.Local.String() {
+			c.Close()
+			t.Fatal("wrong source", host)
+		}
+		size := 1000
+		if proto == "tcp4" {
+			size = 16384
+		}
+		b := bytes.Repeat([]byte("p"), size)
+		if _, e = c.Write(b); e != nil {
+			t.Fatal(e)
+		}
+		got := make([]byte, size)
+		if _, e = io.ReadFull(c, got); e != nil || !bytes.Equal(b, got) {
+			t.Fatal(proto, e)
+		}
+		c.Close()
+		t.Log(proto, "verified", size)
+	}
+	w.DetachInterface()
+	select {
+	case err := <-done:
+		t.Log("disconnected", err)
+	case <-time.After(8 * time.Second):
+		t.Fatal("adapter not closed")
+	}
+	for i := 0; i < 80 && checkRoutes(p) != nil; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := checkRoutes(p); err != nil {
+		t.Fatal("route not removed", err)
+	}
+}

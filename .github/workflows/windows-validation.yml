@@ -1,5 +1,12 @@
 name: Windows validation
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      wintun:
+        description: Test a temporary Wintun adapter on this hosted VM
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 jobs:
@@ -33,6 +40,13 @@ jobs:
         run: ./scripts/test-native-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip"
       - name: Tray, login mode and WebView2 lifecycle
         run: ./scripts/test-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip" -CheckWindow
+      - name: Build standalone LAN helper
+        run: ./scripts/build-lan-windows.ps1 -Preview
+      - name: Isolated Wintun TCP and UDP
+        if: inputs.wintun && runner.environment == 'github-hosted'
+        env:
+          PORTRELAY_WINTUN_TEST: isolated
+        run: ./scripts/test-wintun.ps1
       - name: Core regression
         if: success() || failure()
         run: go test -count=1 ./...

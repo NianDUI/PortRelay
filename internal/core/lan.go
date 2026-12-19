@@ -94,7 +94,7 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	defer m.Unlock()
 	if r.URL.Query().Get("detach") == "1" {
-		if m.lan.platform != "darwin" || r.URL.Query().Get("save") != "" {
+		if (m.lan.platform != "darwin" && m.lan.platform != "windows") || r.URL.Query().Get("save") != "" {
 			http.Error(w, "此平台不支持此操作", 400)
 			return
 		}
@@ -155,7 +155,7 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "systemPlatform": m.lan.platform, "systemHelper": m.lan.helperReady, "systemActive": m.lan.active != nil && m.lan.active.InterfaceDone() != nil, "systemReady": m.lan.systemReady(), "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
+	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "systemPID": os.Getpid(), "systemPlatform": m.lan.platform, "systemHelper": m.lan.helperReady, "systemActive": m.lan.active != nil && m.lan.active.InterfaceDone() != nil, "systemReady": m.lan.systemReady(), "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
 }
 
 type managedFile struct{ ManagedConfig *lan.Config }
