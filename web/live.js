@@ -1231,7 +1231,22 @@ async function refreshLANStatus(){
  if(r.ok)drawLANStatus(await r.json())
 }
 $('lanVPN').onclick=()=>location.href=$('lanVPN').dataset.active==='yes'?'portrelay://lan-off':'portrelay://lan-on'
+$('lanMacDisconnect').onclick=async()=>{
+ $('lanMacError').textContent=''
+ try{
+  const r=await fetch('/api/lan?detach=1',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
+  if(!r.ok)throw Error(await r.text())
+  drawLANStatus(await r.json())
+ }catch(e){$('lanMacError').textContent=e.message}
+}
 function drawLANStatus(x){
+ $('lanMac').hidden=x.systemPlatform!=='darwin'
+ $('lanMacConnect').hidden=!x.systemHelper||!x.systemReady||x.systemActive
+ $('lanMacDisconnect').hidden=!x.systemActive
+ $('lanMacHint').textContent=x.systemActive?'系统网卡已连接 · 仅路由获授权的虚拟 IP。断开后仍可使用本机端口。':
+  !x.systemReady?'启用受管模式并授权至少一条访问规则后，可连接 macOS 系统网卡。':
+  x.systemHelper?'在系统终端运行下方命令并核对地址。仅添加对端主机路由，不修改默认网关和 DNS。':'尚未检测到受保护的系统组件。请由管理员安装已签名的 PortRelay LAN 组件并重启核心。当前可使用本机端口。'
+
  $('lanSystem').hidden=!new URLSearchParams(location.search).has('android')||!Object.hasOwn(x,'systemActive')
  $('lanVPN').textContent=x.systemActive?'断开系统网卡':'连接系统网卡'
  $('lanVPN').dataset.active=x.systemActive?'yes':'no'

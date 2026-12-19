@@ -539,9 +539,6 @@ func runClient(ctx context.Context, path string, c config) error {
 	}
 	m.loadQuality()
 	m.loadLAN()
-	if startNativeLAN != nil {
-		defer startNativeLAN(m)()
-	}
 	m.login = startupItem(path)
 	m.autoStart = m.login.installed()
 	loadRules(filepath.Dir(path))
@@ -603,6 +600,16 @@ func runClient(ctx context.Context, path string, c config) error {
 	if e != nil {
 		return e
 	}
+	// Start only after claiming the management port. Release the socket
+	// before notifying the supervisor so a draining process cannot unlink
+	// the next worker's descriptor channel.
+	stopNative := func() {}
+	if startNativeLAN != nil {
+		m.Lock()
+		stopNative = sync.OnceFunc(startNativeLAN(m))
+		m.Unlock()
+		defer stopNative()
+	}
 	streamCtx, stopStreams := context.WithCancel(ctx)
 	defer stopStreams()
 	srv := &http.Server{BaseContext: func(net.Listener) context.Context { return streamCtx }, Handler: m, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
@@ -615,12 +622,14 @@ func runClient(ctx context.Context, path string, c config) error {
 	case <-ctx.Done():
 		return nil
 	case <-drain:
+		stopNative()
 		stopStreams()
 		stopWatch()
 		srv.Close()
 		stopEntries()
 		return nil
 	case <-m.restart:
+		stopNative()
 		stopStreams()
 		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

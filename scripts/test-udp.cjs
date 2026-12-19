@@ -70,6 +70,18 @@ async function main(){
   await p.click('nav button[data-view="utilities"]')
   await p.click('#lanOpen')
   await p.waitForFunction(()=>document.querySelector('#lanKey').value.length===44)
+  // Exercise native-shell visibility only. Never launch a system helper.
+  assert.deepEqual(await p.evaluate(()=>{
+   const states=[]
+   for(const [platform,ready,active,helper] of [
+    ['darwin',false,false,true],['darwin',true,false,true],
+    ['darwin',true,true,true],['darwin',true,false,false],['',false,false,false]
+   ]){
+    drawLANStatus({systemHelper:helper,systemPlatform:platform,active:true,allowed:1,systemReady:ready,systemActive:active})
+    states.push(['lanMac','lanMacConnect','lanMacDisconnect'].map(id=>!!document.getElementById(id).getClientRects().length))
+   }
+   return states
+  }),[[true,false,false],[true,true,false],[true,false,true],[true,false,false],[false,false,false]])
   await p.fill('#lanIP','')
   await p.click('#lanAllocate')
   await p.waitForFunction(()=>document.querySelector('#lanIP').value==='10.91.1.1')
@@ -150,7 +162,11 @@ async function main(){
    await p.waitForFunction(()=>flowData.some(f=>f.status==='active'&&f.savedBytes>1000))
   }
   await p.click('nav button[data-view="flows"]')
+  async function verifyLease(port){
+   await p.waitForFunction(({host,port})=>fetch('/api/state').then(r=>r.json()).then(s=>s.controls[host]===port),{host,port})
+  }
   await echo('QUIC')
+  if(backupTest)await verifyLease(controlBackup)
   await p.click('#searchToggle')
   await p.fill('#filter','net:udp transport:quic')
   const rows=p.locator('#flowRows tr[data-select]')
@@ -176,8 +192,10 @@ async function main(){
   const exited=once(server,'exit')
   server.kill()
   await exited
-  start('server.json',{mode:'server',host,control,controlBackup,ports:[data,data],routes:[{name:'echo',target:addr(target),protocol:'both'}]})
+  // Restore the previously unavailable primary, keeping the client running.
+  start('server.json',{mode:'server',host,control:clientControl||control,ports:[data,data],routes:[{name:'echo',target:addr(target),protocol:'both'}]})
   await echo('TCP/TLS')
+  if(backupTest)await verifyLease(clientControl)
   assert.deepEqual(errors,[])
   console.log('Dynamic relay, desktop and mobile UI, QUIC and TLS fallback passed')
  }finally{
