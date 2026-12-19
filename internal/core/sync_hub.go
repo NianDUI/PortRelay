@@ -45,6 +45,7 @@ type revision struct {
 	Profile profile
 }
 type device struct {
+	ProposalSchema int `json:",omitempty"`
 	deviceReport
 	Alias           string
 	BuildLabel      string
@@ -67,10 +68,11 @@ type registry struct {
 	Paths       map[string]map[string][]pathStat
 }
 type syncReq struct {
-	Rule     lanRule
-	Snapshot *remoteSnapshot `json:",omitempty"`
-	Kind     string          `json:",omitempty"`
-	Card     lanCard
+	ProfileSchema int `json:",omitempty"`
+	Rule          lanRule
+	Snapshot      *remoteSnapshot `json:",omitempty"`
+	Kind          string          `json:",omitempty"`
+	Card          lanCard
 	deviceReport
 	Platform, Hash, BuildLabel string
 	Offset                     int64
@@ -201,6 +203,7 @@ func openSync(ctx context.Context, n syncNode, cert tls.Certificate) (net.Conn, 
 	return conn, nil
 }
 func exchange(ctx context.Context, n syncNode, cert tls.Certificate, q syncReq) (syncResp, error) {
+	q.ProfileSchema = currentProfileSchema
 	q.BuildLabel = buildLabel
 	q.AppVersion = appVersion()
 	q.CoreVersion = release.CoreVersion
@@ -523,6 +526,9 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 			name = "管理设备"
 		}
 		conflict := fmt.Errorf("版本冲突，请先比较本地和云端配置")
+		if err := next.checkWriterSchema(q); err != nil {
+			return out, err
+		}
 		switch q.Op {
 		case "refreshNodes":
 			if !owner || !h.primary() || current.Version == 0 || q.Base != current.Version {
@@ -566,6 +572,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 					return out, e
 				}
 				d.Proposal = &p.Config
+				d.ProposalSchema = q.writerSchema()
 			}
 			next.Devices[id] = d
 		case "rename", "alias":
@@ -621,6 +628,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 			}
 			d.Pending = false
 			d.Proposal = nil
+			d.ProposalSchema = 0
 			d.Writer = q.Writer
 			next.Devices[q.ID] = d
 		case "push":

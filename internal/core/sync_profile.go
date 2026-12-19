@@ -128,3 +128,62 @@ func cleanPaths(source map[string]map[string][]pathStat, c config) map[string]ma
 	}
 	return out
 }
+
+// A legacy writer may silently drop fields it cannot decode. Keep pulls and
+// explicit server-side history operations available during rolling upgrades.
+const (
+	backupSchema         = 1
+	compressionSchema    = 2
+	currentProfileSchema = compressionSchema
+)
+
+func (q syncReq) writerSchema() int {
+	schema := q.ProfileSchema
+	// 1.2.0 shipped before the schema marker and already supports backup ports.
+	if schema == 0 && q.CoreVersion == "1.2.0" {
+		schema = backupSchema
+	}
+	return schema
+}
+
+func (d registry) checkWriterSchema(q syncReq) error {
+	schema := q.writerSchema()
+	if q.Op == "approve" {
+		pending := d.Devices[q.ID]
+		if pending.Proposal == nil {
+			return nil
+		}
+		schema = pending.ProposalSchema
+	}
+	if schema >= currentProfileSchema {
+		return nil
+	}
+	switch q.Op {
+	case "setup", "refreshNodes":
+		for _, n := range d.Nodes {
+			if n.ControlBackup != 0 && schema < backupSchema {
+				return fmt.Errorf("请先升级本机核心，避免覆盖配置中心的备用控制端口")
+			}
+		}
+		return nil
+	case "pair":
+		if q.Profile == nil {
+			return nil
+		}
+	case "push", "approve":
+	default:
+		return nil
+	}
+	current := d.current().Profile.Config
+	for _, n := range current.Relays {
+		if n.ControlBackup != 0 && schema < backupSchema {
+			return fmt.Errorf("共享配置已启用备用控制端口，请升级本机核心后再上传")
+		}
+	}
+	for _, r := range current.Routes {
+		if r.Compress && schema < compressionSchema {
+			return fmt.Errorf("共享配置已启用 TCP 压缩，请升级本机核心后再上传")
+		}
+	}
+	return nil
+}

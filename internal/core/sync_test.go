@@ -81,6 +81,32 @@ func TestDeviceSync(t *testing.T) {
 			t.Fatal("missing configuration over backup")
 		}
 	})
+	t.Run("LegacyBackupWrite", func(t *testing.T) {
+		n, _ := server()
+		initial := profile{Config: cloneConfig(p.Config), Pins: map[string][]byte{n.Host: n.Cert}}
+		initial.Config.Relays = []relay{{Host: n.Host, Control: n.Control, ControlBackup: 31999, Ports: []int{42000, 42010}}}
+		call(n, adminKey, syncReq{Op: "setup", Nodes: []syncNode{n}, Profile: &initial})
+		initial.Config.Relays[0].ControlBackup = 0
+		q := syncReq{Op: "push", Base: 1, Profile: &initial, deviceReport: deviceReport{CoreVersion: "1.1.17"}}
+		conn, err := openSync(ctx, n, adminKey)
+		must(err)
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		must(syncWrite(conn, q))
+		var result syncResp
+		must(syncRead(conn, &result))
+		if !strings.Contains(result.Error, "备用控制端口") {
+			t.Fatal(result.Error)
+		}
+		got := call(n, adminKey, syncReq{Op: "pull"}).Current
+		if got.Version != 1 || got.Profile.Config.Relays[0].ControlBackup != 31999 {
+			t.Fatal("legacy write changed backup")
+		}
+		got = call(n, adminKey, q).Current
+		if got.Version != 2 || got.Profile.Config.Relays[0].ControlBackup != 0 {
+			t.Fatal("explicit removal failed")
+		}
+	})
 	t.Run("RefreshRegistry", func(t *testing.T) {
 		c := profile{Config: config{Relays: []relay{
 			{Host: "192.0.2.4", Control: replica.Control},
@@ -561,5 +587,45 @@ func TestSyncOfflineConflict(t *testing.T) {
 	r.Current.Profile.Config.Routes[0].Name = "remote"
 	if err = a.record(r, "", false); err != nil || !a.status().Conflict || m.cfg.Routes[0].Name != "offline" || a.local.Version != 4 {
 		t.Fatal("conflict not retained", err)
+	}
+}
+
+func TestLegacyWriterProtection(t *testing.T) {
+	cfg := config{Relays: []relay{{Control: 32000, ControlBackup: 31999}}, Routes: []route{{Name: "example"}}}
+	d := registry{Nodes: []syncNode{{ControlBackup: 31999}}, History: []revision{{Profile: profile{Config: cfg}}}}
+	for _, op := range []string{"push", "pair", "setup", "refreshNodes"} {
+		q := syncReq{Op: op, Profile: &profile{}}
+		if d.checkWriterSchema(q) == nil {
+			t.Fatal("missing version", op)
+		}
+		q.CoreVersion = "1.1.17"
+		if d.checkWriterSchema(q) == nil {
+			t.Fatal("legacy overwrite", op)
+		}
+		q.CoreVersion = "1.2.0"
+		if err := d.checkWriterSchema(q); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	for _, op := range []string{"pull", "watch", "pair", "rollback", "paths"} {
+		if err := d.checkWriterSchema(syncReq{Op: op}); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	d.Devices = map[string]device{"legacy": {Pending: true, Proposal: &config{}}}
+	if d.checkWriterSchema(syncReq{Op: "approve", ID: "legacy", ProfileSchema: currentProfileSchema}) == nil {
+		t.Fatal("legacy proposal approved after upgrade")
+	}
+	cfg.Routes[0].Compress = true
+	q := syncReq{Op: "push", deviceReport: deviceReport{CoreVersion: "1.2.0"}, Profile: &profile{}}
+	if d.checkWriterSchema(q) == nil {
+		t.Fatal("compression lost")
+	}
+	q.ProfileSchema = currentProfileSchema
+	if err := d.checkWriterSchema(q); err != nil {
+		t.Fatal(err)
+	}
+	if err := (registry{}).checkWriterSchema(syncReq{Op: "push"}); err != nil {
+		t.Fatal(err)
 	}
 }
