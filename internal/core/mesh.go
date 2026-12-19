@@ -78,6 +78,7 @@ func readNodeCert(dir, host string, pool *x509.CertPool) []byte {
 }
 
 type meshExit struct {
+	chain      *meshChain
 	backup     int
 	cert       []byte
 	ports      []int
@@ -86,6 +87,7 @@ type meshExit struct {
 	cfg        *tls.Config
 }
 type mesh struct {
+	chainUses  map[[32]byte]int64
 	rechecking atomic.Bool
 	udpRoutes  map[string]string
 	downloads  sync.Map
@@ -99,11 +101,14 @@ type mesh struct {
 	probes     chan struct{}
 }
 type meshRequest struct {
-	Echo     bool   `json:"echo,omitempty"`
-	UDP      bool   `json:"udp,omitempty"`
-	Download string `json:"download,omitempty"`
-	NeedPort bool   `json:"needPort,omitempty"`
-	Signer   string `json:"signer,omitempty"`
+	maxHops  int
+	Chains   []meshChain `json:"chains,omitempty"`
+	Chain    *meshChain  `json:"chain,omitempty"`
+	Echo     bool        `json:"echo,omitempty"`
+	UDP      bool        `json:"udp,omitempty"`
+	Download string      `json:"download,omitempty"`
+	NeedPort bool        `json:"needPort,omitempty"`
+	Signer   string      `json:"signer,omitempty"`
 	entryPin []byte
 	Route    string `json:"route"`
 	Target   string `json:"target,omitempty"`
@@ -234,6 +239,10 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		return
 	}
 	cs := conn.ConnectionState()
+	if q.Chain != nil && len(cs.PeerCertificates) > 0 {
+		m.chainTerminal(conn, cs.PeerCertificates[0].Raw, q, targets, c, cfg)
+		return
+	}
 	if len(cs.PeerCertificates) == 0 || !m.authorized(cs.PeerCertificates[0].Raw, q) {
 		return
 	}
@@ -482,12 +491,24 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 		return
 	}
 	target, ok := targets[q.Route]
-	if !ok || len(q.Exits) > maxExits {
+	if !ok || q.Chain != nil || len(q.Chains) > maxChains || len(q.Exits) > maxExits {
 		sendFrame(conn, meshReply{Error: "服务端未配置该路由或候选过多"})
 		return
 	}
 	q.Target = target
+	if len(q.Chains) > 0 {
+		tc, ok := conn.(*tls.Conn)
+		if !ok {
+			return
+		}
+		peers := tc.ConnectionState().PeerCertificates
+		if len(peers) == 0 || fingerprint(peers[0].Raw) != q.Signer {
+			return
+		}
+	}
 	list := m.candidates(q)
+	more := m.extraChains(q)
+	list = append(list, more...)
 	if q.Probe {
 		select {
 		case m.probes <- struct{}{}:
@@ -507,7 +528,11 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 			break
 		}
 		start := time.Now()
-		attempt, stop := context.WithTimeout(ctx, 3500*time.Millisecond)
+		limit := 3500 * time.Millisecond
+		if len(more) > 0 && e.chain == nil {
+			limit = min(limit, 6*time.Second/time.Duration(len(list)-len(more)))
+		}
+		attempt, stop := context.WithTimeout(ctx, limit)
 		var measure pathStat
 		remote, err := m.dial(attempt, e, q, &measure)
 		stop()
@@ -608,7 +633,7 @@ func (p pathStat) label() string {
 	return p.Via + " → 目标"
 }
 func (r *routeState) meshQuery(host string, large bool) meshRequest {
-	q := meshRequest{Route: r.Name, Large: large}
+	q := meshRequest{Route: r.Name, Large: large, maxHops: r.Policy.MaxHops}
 	if r.ServerRoute != "" {
 		q.Route = r.ServerRoute
 	}
@@ -654,6 +679,7 @@ func (c *client) connectMesh(ctx context.Context, index int, q meshRequest) (net
 	}
 	q.Signer = fingerprint(cfg.Certificates[0].Certificate[0])
 	q.Until = time.Now().Unix() + 60
+	q.signChains(key, entry)
 	for i, n := range q.Exits {
 		q.Exits[i].Token = ed25519.Sign(key, grant(entry, n.Cert, q))
 	}

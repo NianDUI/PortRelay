@@ -129,7 +129,11 @@ func (p *peerPorts) remember(addr string, v peerPort) {
 func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
 	addr := e.addr
 	if port != 0 {
-		addr = net.JoinHostPort(e.host, strconv.Itoa(port))
+		host, _, err := net.SplitHostPort(e.addr)
+		if err != nil {
+			return nil, err
+		}
+		addr = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	backup := e.backup
 	if port != 0 {
@@ -155,6 +159,12 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 	start := time.Now()
 	elapsed := startMeasurement()
 	q.Exits = nil
+	q.Chains = nil
+	q.Chain = e.chain
+	if q.Chain != nil {
+		q.Download = ""
+		q.Echo = false
+	}
 	q.Token = e.token
 	cached := m.ports.cached(e.addr)
 	port := cached.port

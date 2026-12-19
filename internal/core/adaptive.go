@@ -62,6 +62,10 @@ func (m *mesh) recheck(q meshRequest, list []meshExit, pending map[string]int64)
 	ctx, cancel := context.WithDeadline(context.Background(), minTime(time.Now().Add(10*time.Second), time.Unix(q.Until, 0)))
 	defer cancel()
 	for _, e := range list {
+		// Signed chains authorize a single data request. Wait for fresh grants.
+		if e.chain != nil {
+			continue
+		}
 		at, ok := pending[e.host]
 		if !ok || ctx.Err() != nil {
 			continue

@@ -94,6 +94,127 @@ func TestMeshFallback(t *testing.T) {
 	query := func() meshRequest {
 		return meshRequest{Route: "echo", Exits: []candidate{{Host: "127.0.0.1", Port: exit.Addr().(*net.TCPAddr).Port, Cert: cert.Certificates[0].Certificate[0]}}}
 	}
+	t.Run("SignedChains", func(t *testing.T) {
+		graphs := []*mesh{first, last}
+		listeners := []net.Listener{entry, exit}
+		for range 2 {
+			dir := testKeys(t)
+			if err := os.WriteFile(filepath.Join(dir, "keys", "client.crt"), crt, 0600); err != nil {
+				t.Fatal(err)
+			}
+			g, l, _ := start(dir)
+			graphs = append(graphs, g)
+			listeners = append(listeners, l)
+		}
+		var nodes []syncNode
+		q := meshRequest{Route: "echo", Until: time.Now().Unix() + 60, Signer: fingerprint(cfg.Certificates[0].Certificate[0])}
+		key := cfg.Certificates[0].PrivateKey.(ed25519.PrivateKey)
+		for i, g := range graphs {
+			n := syncNode{Host: "127.0.0.1", Control: listeners[i].Addr().(*net.TCPAddr).Port, Cert: g.cert.Certificate[0]}
+			nodes = append(nodes, n)
+			if i > 0 {
+				q.Exits = append(q.Exits, candidate{Cert: n.Cert})
+			}
+		}
+		for _, g := range graphs {
+			g.hub.Lock()
+			g.hub.data.Nodes = nodes
+			g.hub.lastReplica = time.Now()
+			g.hub.Unlock()
+		}
+		defer func() {
+			for _, g := range graphs {
+				g.hub.Lock()
+				g.hub.data.Nodes = nil
+				g.hub.Unlock()
+			}
+			first.mu.Lock()
+			clear(first.paths)
+			first.mu.Unlock()
+			first.ports.Lock()
+			clear(first.ports.outbound)
+			first.ports.Unlock()
+		}()
+		q.signChains(key, nodes[0].Cert)
+		if len(q.Chains) != 0 {
+			t.Fatal("default exceeded two hops")
+		}
+		q.maxHops = 4
+		q.signChains(key, nodes[0].Cert)
+		if len(q.Chains) != maxChains {
+			t.Fatal(len(q.Chains))
+		}
+		p := q.Chains[0]
+		if _, ok := last.chainRoute(p, q, nodes[0].Cert); !ok {
+			t.Fatal("missing chain")
+		}
+		if _, ok := last.chainRoute(p, q, nodes[2].Cert); ok {
+			t.Fatal("wrong predecessor")
+		}
+		for _, change := range []func(*meshRequest){
+			func(x *meshRequest) { x.UDP = true }, func(x *meshRequest) { x.Probe = true },
+			func(x *meshRequest) { x.Route = "other" }, func(x *meshRequest) { x.Until = 1 },
+		} {
+			x := q
+			change(&x)
+			if _, ok := first.chainRoute(p, x, nil); ok {
+				t.Fatal("changed grant")
+			}
+		}
+		for _, id := range []string{p.IDs[0], "unknown"} {
+			bad := meshChain{IDs: []string{p.IDs[0], p.IDs[1], id}}
+			bad.Signature = ed25519.Sign(key, bad.message(q))
+			if _, ok := first.chainRoute(bad, q, nil); ok {
+				t.Fatal("loop or unknown identity")
+			}
+		}
+		for _, i := range []int{0, 1} {
+			for _, probe := range []bool{false, true} {
+				x := q
+				x.Probe = probe
+				x.signChains(key, nodes[0].Cert)
+				x.Chains = x.Chains[i : i+1]
+				x.Exits = nil
+				conf := cfg.Clone()
+				conf.NextProtos = []string{meshALPN}
+				c, err := tls.Dial("tcp", entry.Addr().String(), conf)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(6 * time.Second))
+				var reply meshReply
+				if err = sendFrame(c, x); err == nil {
+					err = readFrame(c, &reply)
+				}
+				if err != nil || reply.Error != "" || len(reply.Paths) != 2 {
+					t.Fatalf("chain %d %v %+v", i, err, reply)
+				}
+				path := reply.Paths[1]
+				want := "127.0.0.1 → 127.0.0.1"
+				if i == 1 {
+					want += " → 127.0.0.1"
+				}
+				if path.Error != "" || path.Via != want || path.PeerPort == 0 || probe && path.Mbps <= 0 {
+					t.Fatalf("%+v", path)
+				}
+				if !probe {
+					if _, err = c.Write([]byte("test")); err != nil {
+						t.Fatal(err)
+					}
+					b := make([]byte, 4)
+					if _, err = io.ReadFull(c, b); err != nil || string(b) != "test" {
+						t.Fatal(err)
+					}
+				}
+				c.Close()
+				x.Chain = &x.Chains[0]
+				if last.consumeChain(x) {
+					t.Fatal("replayed data grant")
+				}
+			}
+		}
+	})
 	t.Run("ControlBackup", func(t *testing.T) {
 		dead := listen()
 		deadPort := dead.Addr().(*net.TCPAddr).Port

@@ -90,6 +90,24 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
  await p.evaluate(()=>{state.mesh.linksFresh=false;drawMesh(state)})
  assert((await p.locator('#segmentStatus').innerText()).includes('已过期'))
  assert(await p.evaluate(()=>$('segmentPanel').open&&document.documentElement.scrollWidth<=innerWidth))
+ for(const width of [1060,390]){
+  await p.setViewportSize({width,height:800})
+  await p.evaluate(()=>{
+   const key=$('meshRoute').value,host='192.0.2.2',rest=['192.0.2.3','192.0.2.4','192.0.2.5']
+   for(const h of rest)if(!state.mesh.capabilities[h]){
+    state.config.relays.push({host:h,control:12345})
+    state.mesh.capabilities[h]='TCP'
+   }
+   const via=rest.join(' → ')
+   state.mesh.paths[key][host]=[{via,peerPort:54321,at:Date.now()/1000,ms:10}]
+   state.rows[key].active={['中转 '+host+':12345 → '+via]:1}
+   meshPick=meshID(host,via);meshFilter='live';meshCache='';drawMesh(state)
+  })
+  assert.equal(await p.locator('.relayCard.chosen').count(),4)
+  assert.equal(await p.locator('button.netRow').count(),1)
+  assert((await p.locator('.netDetails').innerText()).includes('192.0.2.3 · 54321'))
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
  assert.deepEqual(errors,[])
  console.log('External TCP topology passed')
  }finally{await browser.close()}

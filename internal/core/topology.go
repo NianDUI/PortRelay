@@ -225,7 +225,7 @@ func (m *manager) meshStatus() map[string]any {
 				continue
 			}
 			for via, x := range results {
-				if _, ok := capabilities[via]; via != "" && !ok {
+				if !validVia(h, via, capabilities) {
 					continue
 				}
 				if now-x.At < 3600 {

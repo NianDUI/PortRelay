@@ -119,7 +119,7 @@ if(!AbortSignal.timeout)AbortSignal.timeout=ms=>{const c=new AbortController();s
 const $=id=>document.getElementById(id)
 let c, saved, dirty=false, busy=false
 const esc=v=>String(v??'').replace(/[&<>"']/g,s=>'&#'+s.charCodeAt(0)+';')
-const labels={weighted:'带宽与延迟加权',ordered:'按原顺序',bond:'多路径聚合',parallel:'双路并行',off:'关闭',single:'仅单跳',adaptive:'自适应双跳',auto:'自动',small:'固定小流量',large:'固定大流量',prefer:'直连优先',only:'仅直连',relay:'仅中转',stable:'稳定优先',bandwidth:'带宽优先'}
+const labels={weighted:'带宽与延迟加权',ordered:'按原顺序',bond:'多路径聚合',parallel:'双路并行',off:'关闭',single:'仅单跳',adaptive:'自适应多跳',auto:'自动',small:'固定小流量',large:'固定大流量',prefer:'直连优先',only:'仅直连',relay:'仅中转',stable:'稳定优先',bandwidth:'带宽优先'}
 function field(title,path,v,type='text',hint=''){
  return '<label>'+title+'<input type="'+type+'" data-path="'+path+'" value="'+esc(v)+'" placeholder="'+esc(hint)+'"></label>'
 }
@@ -163,8 +163,8 @@ function policy(p,prefix,local=false){
  const extra=bond?select('首连接选择','firstRoute',['ordered','weighted'])+field('聚合路径上限 · 2–8',prefix+'.maxPaths',p.maxPaths,'number',local?'继承':'默认 3')+'<details class="wide"><summary>聚合出口证书'+(p.exitCert||c.policy.exitCert?' · 已配置':' · 未配置')+'</summary>'+field('出口公钥证书 · DER Base64',prefix+'.exitCert',p.exitCert,'text',local?'留空继承全局':'部署聚合出口后填写')+'<p>聚合模式由出口保持目标连接，路径断开时通过其他节点重传。仅适用于托管中转。自动模式连续 5 秒未达到大流量门槛时恢复常规调度，保留稳定路径。出口建连失败时回退普通转发。</p></details>':''
  const download=Object.values(state.rows).some(row=>'holdLeft' in row)?
  extra+select('当前连接下载加速','download',bond?['auto','parallel','bond','off']:['auto','parallel','off'])+field('大流量保持上限 · 秒（1–600）',prefix+'.downloadHoldSec',p.downloadHoldSec,'number',local?'继承 · '+(c.policy.downloadHoldSec||60):'默认 60')+
- '<p class="wide">自适应双跳下，托管单跳连接识别到持续下载后，可通过另一节点接收数据。自动模式优先选带宽更高的辅助节点，双路并行会让两条路径同时传输。原连接继续处理上传。</p>':''
- return '<div class="grid">'+select('连接方式','direct',['prefer','only','relay'])+select('中转路径','mesh',['adaptive','single'])+select('流量模式','traffic',['auto','small','large'])+select('小流量中转','small',['stable','bandwidth'])+select('大流量中转','large',['stable','bandwidth'])+pin('小流量首选节点','smallNode')+pin('大流量首选节点','largeNode')+field('大流量阈值 · MiB / 10 秒',prefix+'.thresholdMiB',p.thresholdMiB,'number',local?'继承 · '+c.policy.thresholdMiB:'必填')+download+'</div>'+scheduling(p,prefix,local)
+ '<p class="wide">自适应多跳下，托管单跳连接识别到持续下载后，可通过另一节点接收数据。自动模式优先选带宽更高的辅助节点，双路并行会让两条路径同时传输。原连接继续处理上传。</p>':''
+ return '<div class="grid">'+select('连接方式','direct',['prefer','only','relay'])+select('中转路径','mesh',['adaptive','single'])+field('TCP 中转跳数上限 · 2–4',prefix+'.maxHops',p.maxHops,'number',local?'继承 · '+(c.policy?.maxHops||2):'默认 2')+select('流量模式','traffic',['auto','small','large'])+select('小流量中转','small',['stable','bandwidth'])+select('大流量中转','large',['stable','bandwidth'])+pin('小流量首选节点','smallNode')+pin('大流量首选节点','largeNode')+field('大流量阈值 · MiB / 10 秒',prefix+'.thresholdMiB',p.thresholdMiB,'number',local?'继承 · '+c.policy.thresholdMiB:'必填')+download+'</div>'+scheduling(p,prefix,local)
 }
 let editTag,view='all',editing,state,historyUp=[],historyDown=[],toastTimer
 const icons={up:'M12 20V4m-7 7 7-7 7 7',down:'M12 4v16m-7-7 7 7 7-7',link:'M3 7h18l-5-5M21 17H3l5 5',node:'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',gear:'M4 7h4m4 0h8M4 17h8m4 0h4M8 4v6h4V4zM12 14v6h4v-6z'}
@@ -307,7 +307,7 @@ $('content').oninput=e=>{
  $('udpIdleField').hidden=t.value==='tcp'
  if(t.value==='tcp'){delete o.datagram;delete o.udpBalance;$('udpIdleField').querySelectorAll('input[type=checkbox]').forEach(el=>el.checked=false)}
  }
- if((key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
+ if((key==='maxHops'||key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
  else o[key]=t.type==='checkbox'?key==='disabled'?!t.checked:t.checked:t.type==='number'?Number(t.value):t.value
  changed()
 }

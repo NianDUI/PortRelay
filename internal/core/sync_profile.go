@@ -106,13 +106,13 @@ func cleanPaths(source map[string]map[string][]pathStat, c config) map[string]ma
 				continue
 			}
 			for _, x := range list {
-				if (x.Via != "" && !hosts[x.Via]) || x.At < now-300 || x.At > now+60 || x.Failure < 0 || x.Failure > 1 {
+				if !validVia(h, x.Via, hosts) || x.At < now-300 || x.At > now+60 || x.Failure < 0 || x.Failure > 1 {
 					continue
 				}
 				if out[r.Name] == nil {
 					out[r.Name] = map[string][]pathStat{}
 				}
-				if len(out[r.Name][h]) >= maxExits+1 {
+				if len(out[r.Name][h]) >= maxExits+3 {
 					break
 				}
 				if x.Error != "" {

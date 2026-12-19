@@ -12,6 +12,7 @@ import (
 )
 
 type policy struct {
+	MaxHops  int    `json:"maxHops,omitempty"`
 	ExitCert string `json:"exitCert,omitempty"`
 	Paths    int    `json:"maxPaths,omitempty"`
 	Weighted string `json:"firstRoute,omitempty"`
@@ -33,6 +34,9 @@ func (p policy) merge(o policy) policy {
 	p.tuning = p.tuning.overlay(o.tuning)
 	if o.ExitCert != "" {
 		p.ExitCert = o.ExitCert
+	}
+	if o.MaxHops != 0 {
+		p.MaxHops = o.MaxHops
 	}
 	if o.Paths != 0 {
 		p.Paths = o.Paths
@@ -78,6 +82,9 @@ func (p policy) validate() error {
 	}
 	if p.Weighted != "" && p.Weighted != "weighted" && p.Weighted != "ordered" {
 		return fmt.Errorf("首连接策略无效")
+	}
+	if p.MaxHops != 0 && (p.MaxHops < 2 || p.MaxHops > 4) {
+		return fmt.Errorf("TCP 中转跳数上限应为 2–4")
 	}
 	if p.Paths != 0 && (p.Paths < 2 || p.Paths > 8) {
 		return fmt.Errorf("聚合路径上限应为 2–8")
