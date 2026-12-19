@@ -1,4 +1,4 @@
-// Package netchoice selects from the network handles visible to the Android app.
+// Package netchoice selects outbound interfaces on Android and Windows.
 package netchoice
 
 import (

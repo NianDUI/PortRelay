@@ -15,6 +15,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/tun"
 	"portrelay/internal/lan"
+	"portrelay/internal/netchoice"
 	"portrelay/internal/winlan"
 )
 
@@ -58,12 +59,63 @@ func TestIsolatedWintun(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer dll.Close()
-	p := winlan.Plan{Local: netip.MustParseAddr("10.91.1.242")}
+	// Keep another interface and target present throughout both passes. Only
+	// the test-owned host routes change. No default route is replaced.
+	other := netip.MustParseAddr("10.91.1.245")
+	fixed := winlan.Plan{Local: netip.MustParseAddr("10.91.1.244"), Services: []winlan.Service{{Peer: other, Port: 8000}}}
+	d, err := openAdapter(fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+		waitRouteRemoval(t, fixed)
+	})
+	fixedName, err := d.Name()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &net.Dialer{Timeout: 6 * time.Second}
+	if err := netchoice.ConfigureDialer(dialer, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	var previous string
+	for _, ip := range []string{"10.91.1.242", "10.91.1.241"} {
+		assertInterface(t, other, fixedName)
+		name := testRoutedEcho(t, dialer, netip.MustParseAddr(ip))
+		if name == previous || name == fixedName {
+			t.Fatal("interface did not change", name)
+		}
+		previous = name
+		assertInterface(t, other, fixedName)
+	}
+	t.Log("automatic dialer followed two adapters; independent route unchanged")
+}
+
+func assertInterface(t *testing.T, dst netip.Addr, want string) {
+	t.Helper()
+	var got string
+	var err error
+	for i := 0; i < 50; i++ {
+		got, err = netchoice.AutoInterface(net.IP(dst.AsSlice()))
+		if err == nil && got == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("route to %s: got %q, want %q: %v", dst, got, want, err)
+}
+
+func testRoutedEcho(t *testing.T, dialer *net.Dialer, local netip.Addr) string {
+	t.Helper()
+	p := winlan.Plan{Local: local}
 	remote := netip.MustParseAddr("10.91.1.243")
 	for _, udp := range []bool{false, true} {
 		p.Services = append(p.Services, winlan.Service{Peer: remote, Port: 8000, UDP: udp})
 	}
-	if e = checkRoutes(p); e != nil {
+	if e := checkRoutes(p); e != nil {
 		t.Fatal(e)
 	}
 	listener, e := winlan.Listen()
@@ -155,13 +207,19 @@ func TestIsolatedWintun(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	name, err := dev.Name()
+	if err != nil {
+		dev.Close()
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- winlan.Bridge(dev, winlan.NewDevice(helper), p) }()
 	if checkRoutes(p) == nil {
 		t.Fatal("duplicate adapter plan allowed")
 	}
 	for _, proto := range []string{"tcp4", "udp4"} {
-		c, e := net.DialTimeout(proto, remote.String()+":8000", 6*time.Second)
+		assertInterface(t, remote, name)
+		c, e := dialer.Dial(proto, remote.String()+":8000")
 		if e != nil {
 			t.Fatal(proto, e)
 		}
@@ -183,7 +241,7 @@ func TestIsolatedWintun(t *testing.T) {
 			t.Fatal(proto, e)
 		}
 		c.Close()
-		t.Log(proto, "verified", size)
+		t.Log(proto, "verified", size, "via", name, "source", local, "target", remote)
 	}
 	w.DetachInterface()
 	select {
@@ -192,6 +250,12 @@ func TestIsolatedWintun(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("adapter not closed")
 	}
+	waitRouteRemoval(t, p)
+	return name
+}
+
+func waitRouteRemoval(t *testing.T, p winlan.Plan) {
+	t.Helper()
 	for i := 0; i < 80 && checkRoutes(p) != nil; i++ {
 		time.Sleep(100 * time.Millisecond)
 	}
