@@ -11,15 +11,15 @@ import (
 	"runtime"
 )
 
-const Version = "1.1.17"
-const Build = 23
+const Version = "1.2.0"
+const Build = 24
 const CoreAPI = 1
-const CoreBuild = 23
-const CoreVersion = "1.1.17"
+const CoreBuild = 24
+const CoreVersion = "1.2.0"
 
 var CoreFiles = map[string]string{"darwin-arm64": "core-darwin-arm64", "windows-amd64": "core-windows-amd64.exe", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}
 
-const WebAPI = 5
+const WebAPI = 6
 
 var Platform = runtime.GOOS + "-" + runtime.GOARCH
 var Files = map[string]string{"android-arm64": "PortRelay-android-arm64.apk", "darwin-arm64": "PortRelay-macOS-arm64.zip", "windows-amd64": "PortRelay-windows-amd64.zip", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}

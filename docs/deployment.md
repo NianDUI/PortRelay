@@ -49,7 +49,7 @@ openssl x509 -in "$HOME/Library/Application Support/PortRelay/keys/192.0.2.5.crt
 
 出口清单单独维护在 `scripts/exits.txt`。完成部署后可用 `./scripts/fleet.sh core scripts/exits.txt` 热升级已安装的出口，再升级客户端。出口滚动升级不会把已有目标 TCP 转移到新进程。
 
-## 备用控制端口（开发版）
+## 备用控制端口（1.2.0）
 
 服务端配置根级和客户端对应的托管中转节点均可加一个 `controlBackup`。例如主端口为 32000，数据端口为 32001 至 33000 时，可以使用下面的端口配置片段。
 
