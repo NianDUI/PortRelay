@@ -693,6 +693,10 @@ function meshObservations(p){
  }
  return (parts.length?'<div class="netFoot">'+parts.map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>':'')+(q?.error?'<p class="netProblem">聚合建连 · '+esc(q.error)+'</p>':'')
 }
+function pathBandwidth(p,empty){
+ if(p.x.speedIncomplete)return p.speed?'上次 '+mb(p.speed):'测速未完成'
+ return p.speed?mb(p.speed):empty
+}
 function meshDetail(p,s,r){
  const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.alternate||r.serverRoute||r.name
  const hop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
@@ -716,7 +720,7 @@ function meshDetail(p,s,r){
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%'+(x.jitter?' · 延迟波动 '+meshMS(x.jitter):''):p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
  hop('入口'+(p.protocols?.length?' · '+p.protocols.join('、'):''),p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
- meshNodes(p).slice(1).map((h,i,a)=>hop(i===a.length-1?'出口 · TCP/TLS':'中继 · TCP/TLS',h+(!i&&x.peerPort?' · '+x.peerPort:''),i===a.length-1?'路径 '+(p.speed?mb(p.speed):'带宽未知'):'第 '+(i+2)+' 跳')).join('')+
+ meshNodes(p).slice(1).map((h,i,a)=>hop(i===a.length-1?'出口 · TCP/TLS':'中继 · TCP/TLS',h+(!i&&x.peerPort?' · '+x.peerPort:''),i===a.length-1?'路径 '+pathBandwidth(p,'带宽未知'):'第 '+(i+2)+' 跳')).join('')+
  hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
  (segmentInfo?'<span>'+esc('UDP 往返丢包 · '+segmentInfo)+'</span>':'')+health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
@@ -784,7 +788,7 @@ function drawMesh(s){
  const table=list.map(p=>{
   const status=p.count?p.count+' 连接':p.status
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
-  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',p.speed?mb(p.speed):'—')+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
+  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',pathBandwidth(p,'—'))+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
  patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
@@ -837,10 +841,10 @@ $('meshTest').onclick=async()=>{
   for(const row of rows)if(!row.error&&row.paths)snapshot[row.entry]=row.paths
   state.mesh.paths[key]=snapshot
  }
- let ok=0,total=0
- for(const r of rows){if(r.error)meshErrors[r.entry]=r.error;for(const p of r.paths||[]){total++;if(!p.error)ok++}}
+ let ok=0,total=0,incomplete=0
+ for(const r of rows){if(r.error)meshErrors[r.entry]=r.error;for(const p of r.paths||[]){total++;if(!p.error){ok++;if(p.speedIncomplete)incomplete++}}}
  const failed=Object.keys(meshErrors).length
- meshNote=clock(Date.now())+' · '+(total?ok+' / '+total+' 条路径可达':'未返回路径')+(failed?' · '+failed+' 个入口检测失败':'')
+ meshNote=clock(Date.now())+' · '+(total?ok+' / '+total+' 条路径可达':'未返回路径')+(incomplete?' · '+incomplete+' 条测速未完成':'')+(failed?' · '+failed+' 个入口检测失败':'')
  }catch(e){meshNote=e.message}
  finally{meshBusy=false;drawMesh(state)}
 }

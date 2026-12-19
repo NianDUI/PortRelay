@@ -222,6 +222,116 @@ func TestMeshFallback(t *testing.T) {
 				}
 			}
 		}
+		t.Run("BrokenMiddleHop", func(t *testing.T) {
+			// The three-hop path loses its last link. The four-hop path reaches
+			// the same echo service in a different order without that link.
+			broken := listen()
+			defer broken.Close()
+			go func() {
+				for {
+					c, err := broken.Accept()
+					if err != nil {
+						return
+					}
+					c.Close()
+				}
+			}()
+			hub := graphs[1].hub
+			hub.Lock()
+			hub.data.Nodes = append([]syncNode(nil), nodes...)
+			hub.data.Nodes[2].Control = broken.Addr().(*net.TCPAddr).Port
+			hub.Unlock()
+			defer func() { hub.Lock(); hub.data.Nodes = nodes; hub.Unlock() }()
+			first.mu.Lock()
+			clear(first.paths)
+			first.mu.Unlock()
+			x := meshRequest{Route: "echo", Until: time.Now().Unix() + 60, Signer: q.Signer}
+			for _, order := range [][]int{{0, 1, 2}, {0, 2, 3, 1}} {
+				var path meshChain
+				rand.Read(path.Nonce[:])
+				for _, i := range order {
+					path.IDs = append(path.IDs, fingerprint(nodes[i].Cert))
+				}
+				path.Signature = ed25519.Sign(key, path.message(x))
+				x.Chains = append(x.Chains, path)
+			}
+			conf := cfg.Clone()
+			conf.NextProtos = []string{meshALPN}
+			c, err := tls.Dial("tcp", entry.Addr().String(), conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(7 * time.Second))
+			var reply meshReply
+			if err = sendFrame(c, x); err == nil {
+				err = readFrame(c, &reply)
+			}
+			if err != nil || reply.Error != "" || len(reply.Paths) != 3 {
+				t.Fatalf("fallback: %v %+v", err, reply)
+			}
+			three, four := reply.Paths[1], reply.Paths[2]
+			if reply.Paths[0].Error == "" || three.Via != "127.0.0.1 → 127.0.0.1" || three.Error == "" || four.Via != three.Via+chainSep+"127.0.0.1" || four.Error != "" || four.PeerPort == 0 || reply.Via != four.Via {
+				t.Fatalf("unexpected route: %+v", reply)
+			}
+			payload := bytes.Repeat([]byte("fallback"), 2048)
+			if _, err = c.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(payload))
+			if _, err = io.ReadFull(c, got); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("four-hop echo: %v", err)
+			}
+		})
+	})
+	t.Run("StalledPeerLease", func(t *testing.T) {
+		// This cached endpoint accepts TCP but never completes the TLS handshake.
+		stale := listen()
+		defer stale.Close()
+		old := stale.Addr().(*net.TCPAddr).Port
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			if c, err := stale.Accept(); err == nil {
+				accepted <- c
+			}
+		}()
+		defer func() {
+			first.ports.Lock()
+			clear(first.ports.outbound)
+			first.ports.Unlock()
+		}()
+		q := query()
+		q.Probe = true
+		q.Light = true
+		q.Until = time.Now().Unix() + 60
+		q.Exits[0].Token = ed25519.Sign(cfg.Certificates[0].PrivateKey.(ed25519.PrivateKey), grant(first.cert.Certificate[0], last.cert.Certificate[0], q))
+		var peer meshExit
+		for _, e := range first.candidates(q) {
+			if e.host != "" {
+				peer = e
+			}
+		}
+		if peer.addr == "" {
+			t.Fatal("missing peer")
+		}
+		first.ports.remember(peer.addr, peerPort{old, time.Now().Add(time.Minute)})
+		ctx, cancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+		defer cancel()
+		q.Target = backend
+		var st pathStat
+		c, err := first.dialPeer(ctx, peer, q, &st)
+		if c != nil {
+			c.Close()
+		}
+		select {
+		case raw := <-accepted:
+			raw.Close()
+		case <-time.After(time.Second):
+			t.Fatal("cached port not tried")
+		}
+		if err != nil || st.PeerPort == 0 || st.PeerPort == old || first.ports.cached(peer.addr).port != st.PeerPort {
+			t.Fatalf("stale port did not recover: %v, port %d", err, st.PeerPort)
+		}
 	})
 	t.Run("ControlBackup", func(t *testing.T) {
 		dead := listen()
@@ -539,5 +649,33 @@ func testDownloadSwitch(t *testing.T, helper, anchor *mesh, cfg *tls.Config, via
 			t.Fatalf("end: %d %v", n, err)
 		}
 		stream.Close()
+	}
+}
+
+func TestMeshIncompleteSpeed(t *testing.T) {
+	m := mesh{paths: make(map[string]map[string]*pathStat)}
+	observe := func(speed float64, incomplete bool) pathStat {
+		return m.observe("echo", "peer", time.Millisecond, nil, speed, pathStat{SpeedIncomplete: incomplete})
+	}
+	old := observe(8, false)
+	for _, p := range []pathStat{observe(0, true), observe(0, false)} {
+		if !p.SpeedIncomplete || p.Error != "" || p.SpeedAt != old.SpeedAt || p.Mbps != 8 {
+			t.Fatalf("lost historical speed or reachability: %+v", p)
+		}
+	}
+	if p := observe(6, false); p.SpeedIncomplete || p.Mbps != 6 {
+		t.Fatalf("recovery: %+v", p)
+	}
+}
+
+func TestPeerForgetRenewedLease(t *testing.T) {
+	var ports peerPorts
+	old := peerPort{12345, time.Now().Add(time.Minute)}
+	renewed := peerPort{12345, old.until.Add(time.Minute)}
+	ports.remember("peer", old)
+	ports.remember("peer", renewed)
+	ports.forget("peer", old)
+	if ports.cached("peer") != renewed {
+		t.Fatal("a stale failure removed the renewed lease")
 	}
 }

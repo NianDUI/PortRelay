@@ -62,6 +62,18 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   drawMesh(state)
  })
  assert((await p.locator('#meshPaths').innerText()).includes('1 / 1 可达'))
+ await p.evaluate(()=>{
+  const list=state.mesh.paths[$('meshRoute').value]['192.0.2.2'],now=Date.now()/1000
+  list.push({via:'192.0.2.3',at:now,ms:32,speedIncomplete:true,mbps:5,speedAt:now-20})
+  drawMesh(state)
+ })
+ assert((await p.locator('#meshPaths').innerText()).includes('上次 5.00 Mbps'))
+ await p.evaluate(()=>{
+  state.mesh.paths[$('meshRoute').value]['192.0.2.2'][1].speedAt-=3600
+  drawMesh(state)
+ })
+ assert((await p.locator('#meshPaths').innerText()).includes('测速未完成'))
+ await p.evaluate(()=>{state.mesh.paths[$('meshRoute').value]['192.0.2.2'].pop();drawMesh(state)})
  assert.deepEqual(await p.evaluate(()=>[
   meshDestination({direct:'[2001:db8::1]:443'}),
   meshDestination({alternate:'192.0.2.1:123',serverRoute:'test'}),

@@ -114,6 +114,16 @@ func (p *peerPorts) cached(addr string) peerPort {
 	delete(p.outbound, addr)
 	return peerPort{}
 }
+
+// A concurrent connection may already have installed a renewed lease.
+func (p *peerPorts) forget(addr string, stale peerPort) {
+	p.Lock()
+	defer p.Unlock()
+	if p.outbound[addr] == stale {
+		delete(p.outbound, addr)
+	}
+}
+
 func (p *peerPorts) remember(addr string, v peerPort) {
 	p.Lock()
 	defer p.Unlock()
@@ -126,7 +136,7 @@ func (p *peerPorts) remember(addr string, v peerPort) {
 	p.outbound[addr] = v
 }
 
-func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
+func openPeer(ctx context.Context, e meshExit, port int, cached bool) (net.Conn, error) {
 	addr := e.addr
 	if port != 0 {
 		host, _, err := net.SplitHostPort(e.addr)
@@ -139,7 +149,15 @@ func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
 	if port != 0 {
 		backup = 0
 	}
-	conn, err := dialWithBackup(ctx, addr, backup, 10*time.Second, func(ctx context.Context, addr string) (net.Conn, error) {
+	// Reserve time for a fresh lease if a cached port silently drops packets.
+	// Only limit the handshake, keeping the request deadline unchanged.
+	dialCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok && cached {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	conn, err := dialWithBackup(dialCtx, addr, backup, 10*time.Second, func(ctx context.Context, addr string) (net.Conn, error) {
 		return (&tls.Dialer{Config: e.cfg}).DialContext(ctx, "tcp", addr)
 	})
 	if err != nil {
@@ -156,7 +174,6 @@ func openPeer(ctx context.Context, e meshExit, port int) (net.Conn, error) {
 }
 
 func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *pathStat) (net.Conn, error) {
-	start := time.Now()
 	elapsed := startMeasurement()
 	q.Exits = nil
 	q.Chains = nil
@@ -174,9 +191,11 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 		if port != 0 && len(e.ports) == 2 && (port < e.ports[0] || port > e.ports[1]) {
 			return nil, fmt.Errorf("节点间端口超出配置范围")
 		}
-		conn, err := openPeer(ctx, e, port)
+		usingCache := attempt == 0 && port != 0
+		conn, err := openPeer(ctx, e, port, usingCache)
 		if err != nil {
-			if attempt == 0 && port != 0 && ctx.Err() == nil {
+			if usingCache && ctx.Err() == nil {
+				m.ports.forget(e.addr, cached)
 				port = 0
 				continue
 			}
@@ -184,6 +203,9 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 		}
 		st.LinkMS = elapsed().Seconds() * 1000
 		q.NeedPort = port == 0
+		// The peer calculates remaining TTL after it receives this request.
+		// Do not subtract the time spent on the previous port or TLS handshake.
+		requested := time.Now()
 		var reply meshReply
 		if err = sendFrame(conn, q); err == nil {
 			err = readFrame(conn, &reply)
@@ -202,7 +224,7 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 				return nil, fmt.Errorf("出口返回的节点间端口或租期无效")
 			}
 			port = reply.Port
-			m.ports.remember(e.addr, peerPort{port, start.Add(time.Duration(reply.TTL) * time.Millisecond)})
+			m.ports.remember(e.addr, peerPort{port, requested.Add(time.Duration(reply.TTL) * time.Millisecond)})
 			continue
 		}
 		// Legacy exits ignore NeedPort and already have the target connected.

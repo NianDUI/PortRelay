@@ -121,25 +121,26 @@ type meshRequest struct {
 	Light    bool        `json:"light,omitempty"`
 }
 type pathStat struct {
-	packed   bool
-	Loss     *peerLoss `json:"loss,omitempty"`
-	LastUsed int64     `json:"-"`
-	Jitter   float64   `json:"jitter,omitempty"`
-	Source   string    `json:"source,omitempty"`
-	PeerPort int       `json:"peerPort,omitempty"`
-	LinkMS   float64   `json:"linkMS,omitempty"`
-	TargetMS float64   `json:"targetMS,omitempty"`
-	Success  int64     `json:"success,omitempty"`
-	Goodput  float64   `json:"goodput,omitempty"`
-	GoodAt   int64     `json:"goodAt,omitempty"`
-	Via      string    `json:"via"`
-	MS       float64   `json:"ms"`
-	Failure  float64   `json:"failure"`
-	At       int64     `json:"at"`
-	Error    string    `json:"error,omitempty"`
-	Mbps     float64   `json:"mbps,omitempty"`
-	SpeedAt  int64     `json:"speedAt,omitempty"`
-	Active   int       `json:"active"`
+	packed          bool
+	Loss            *peerLoss `json:"loss,omitempty"`
+	LastUsed        int64     `json:"-"`
+	Jitter          float64   `json:"jitter,omitempty"`
+	Source          string    `json:"source,omitempty"`
+	PeerPort        int       `json:"peerPort,omitempty"`
+	LinkMS          float64   `json:"linkMS,omitempty"`
+	TargetMS        float64   `json:"targetMS,omitempty"`
+	Success         int64     `json:"success,omitempty"`
+	Goodput         float64   `json:"goodput,omitempty"`
+	GoodAt          int64     `json:"goodAt,omitempty"`
+	Via             string    `json:"via"`
+	MS              float64   `json:"ms"`
+	Failure         float64   `json:"failure"`
+	At              int64     `json:"at"`
+	Error           string    `json:"error,omitempty"`
+	Mbps            float64   `json:"mbps,omitempty"`
+	SpeedAt         int64     `json:"speedAt,omitempty"`
+	SpeedIncomplete bool      `json:"speedIncomplete,omitempty"`
+	Active          int       `json:"active"`
 }
 type meshReply struct {
 	Packed   bool       `json:"deflate1,omitempty"`
@@ -386,6 +387,9 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 		if mbps > 0 {
 			v.Mbps = mbps
 			v.SpeedAt = now
+			v.SpeedIncomplete = false
+		} else if measure.SpeedIncomplete {
+			v.SpeedIncomplete = true
 		}
 	}
 	return *v
@@ -625,6 +629,7 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 					if n, readErr := io.CopyN(io.Discard, c, meshProbeBytes); readErr == nil {
 						speed = measuredMbps(n, transferTime())
 					}
+					measure.SpeedIncomplete = speed <= 0
 				}
 			}
 			if measure.Loss != nil {

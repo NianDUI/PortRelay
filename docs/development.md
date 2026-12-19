@@ -111,3 +111,16 @@ python3 scripts/analyze-android-soak.py --battery dist/battery.csv --baseline di
 ```
 
 输出为整机平均电量变化。电量百分比读数精度有限，差值不能直接归为应用耗电。确认结果已保存后，可删除本轮设备端临时目录中的脚本和记录。
+
+### 已授权多跳路径实测
+
+默认测试会跳过 `TestMeshLive`。只在有权测试的环境中显式指定本机客户端配置、已启用的 TCP 映射和三至四个已登记的中转。首项是入口，其余是候选，实际顺序以日志为准。示例地址需替换为现有节点。
+
+```sh
+PORTRELAY_LIVE_CONFIG="$HOME/.config/portrelay/client.json" \
+PORTRELAY_LIVE_LISTEN=127.0.0.1:63821 \
+PORTRELAY_LIVE_RELAYS=192.0.2.1,192.0.2.2,192.0.2.3 \
+go test -count=1 -v -run '^TestMeshLive$' ./internal/core
+```
+
+测试会核对同目录的同步名单、节点证书及主备控制端口。测试使用正常的目标 TCP 建连和节点间测速，会产生探测记录及网络费用。每条多跳候选传输最多 512 KiB 测速载荷，连接测试限时 20 秒。结果反映入口至出口之间的吞吐量。至少一条达到指定跳数的路径完成测速才通过。短路径成功无法代替长路径验收，通过也不代表所有排列均可用。日志可能包含节点地址，分享前请脱敏。
