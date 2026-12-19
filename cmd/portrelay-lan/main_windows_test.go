@@ -10,10 +10,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 	"portrelay/internal/lan"
 	"portrelay/internal/netchoice"
 	"portrelay/internal/testutil"
@@ -59,11 +61,11 @@ func TestIsolatedWintun(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer dll.Close()
+	t.Cleanup(func() { dll.Close() })
 	// Keep another interface and target present throughout both passes. Only
-	// the test-owned host routes change. No default route is replaced.
-	other := netip.MustParseAddr("10.91.1.245")
-	fixed := winlan.Plan{Local: netip.MustParseAddr("10.91.1.244"), Services: []winlan.Service{{Peer: other, Port: 8000}}}
+	// routes in the test subnet change. No default route is replaced.
+	other := netip.MustParseAddr("10.91.1.251")
+	fixed := winlan.Plan{Local: netip.MustParseAddr("10.91.1.250"), Services: []winlan.Service{{Peer: other, Port: 8000}}}
 	d, err := openAdapter(fixed)
 	if err != nil {
 		t.Fatal(err)
@@ -82,9 +84,31 @@ func TestIsolatedWintun(t *testing.T) {
 	if err := netchoice.ConfigureDialer(dialer, "auto"); err != nil {
 		t.Fatal(err)
 	}
+	// Read from the independent tunnel to verify actual egress, even when
+	// the same dialer has previously used a more specific LAN route.
+	probes := make(chan string, 2)
+	go func() {
+		buf := make([]byte, 65535)
+		sizes := make([]int, 1)
+		for {
+			n, err := d.Read([][]byte{buf}, sizes, 0)
+			if err != nil {
+				return // closing the adapter interrupts Read
+			}
+			if n == 1 && sizes[0] >= 28 && buf[0] == 0x45 && buf[9] == 17 &&
+				bytes.Equal(buf[12:16], fixed.Local.AsSlice()) && bytes.Equal(buf[16:20], []byte{10, 91, 1, 243}) &&
+				bytes.HasPrefix(buf[28:sizes[0]], []byte("split-")) {
+				select {
+				case probes <- string(buf[28:sizes[0]]):
+				default:
+				}
+			}
+		}
+	}()
 	var previous string
 	for _, ip := range []string{"10.91.1.242", "10.91.1.241"} {
 		assertInterface(t, other, fixedName)
+		testSplitRoute(t, d, fixedName, dialer, probes, "split-"+ip)
 		name := testRoutedEcho(t, dialer, netip.MustParseAddr(ip))
 		if name == previous || name == fixedName {
 			t.Fatal("interface did not change", name)
@@ -93,6 +117,52 @@ func TestIsolatedWintun(t *testing.T) {
 		assertInterface(t, other, fixedName)
 	}
 	t.Log("automatic dialer followed two adapters; independent route unchanged")
+}
+
+// Model an existing split VPN without changing any default route. The
+// adapter owner removes all of its routes on cleanup, including on failure.
+func testSplitRoute(t *testing.T, dev tun.Device, name string, dialer *net.Dialer, probes <-chan string, token string) {
+	t.Helper()
+	prefix := netip.MustParsePrefix("10.91.1.240/29")
+	remote := netip.MustParseAddr("10.91.1.243")
+	p := winlan.Plan{Local: netip.MustParseAddr("10.91.1.249"), Services: []winlan.Service{{Peer: remote, Port: 8000}}}
+	if err := checkRoutes(p); err != nil {
+		t.Fatal(err)
+	}
+	id := winipcfg.LUID(dev.(*tun.NativeTun).LUID())
+	if err := id.AddRoute(prefix, netip.IPv4Unspecified(), 0); err != nil {
+		t.Fatal(err)
+	}
+	assertInterface(t, remote, name)
+	if extra, err := openAdapter(p); err == nil {
+		extra.Close()
+		t.Fatal("overlapping split route accepted")
+	} else if !strings.Contains(err.Error(), prefix.String()) {
+		t.Fatal("unexpected conflict error", err)
+	}
+	assertInterface(t, remote, name)
+	c, err := dialer.Dial("udp4", remote.String()+":8000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Write([]byte(token))
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-probes:
+		if got != token {
+			t.Fatalf("unexpected tunnel payload %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no UDP packet on existing split tunnel")
+	}
+	if err := id.DeleteRoute(prefix, netip.IPv4Unspecified()); err != nil {
+		t.Fatal(err)
+	}
+	waitRouteRemoval(t, p)
+	t.Log("confirmed split route conflict, egress and removal", token)
 }
 
 func assertInterface(t *testing.T, dst netip.Addr, want string) {
