@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"portrelay/internal/lan"
+	"portrelay/internal/testutil"
 	"testing"
 	"time"
 )
@@ -37,7 +38,7 @@ func TestLANAssistedTransport(t *testing.T) {
 	kb, e := lan.Key(filepath.Join(b, "lan.key"))
 	must(e)
 	const x, y = "10.91.1.1", "10.91.1.2"
-	server, q := dualTestListener(t, func(addr string) (*quicServer, error) { return startQUIC(ctx, addr, config{}, srv, mesh) })
+	server, q := testutil.DualListener(t, func(addr string) (*quicServer, error) { return startQUIC(ctx, addr, config{}, srv, mesh) })
 	defer q.Close()
 	node := syncNode{Host: "127.0.0.1", Control: server.Addr().(*net.TCPAddr).Port, Cert: h.self}
 	rule := lanRule{From: bid, To: aid, Port: 8000}
@@ -63,8 +64,7 @@ func TestLANAssistedTransport(t *testing.T) {
 	if _, err := exchange(ctx, node, cb, syncReq{Op: "lanLink", ID: "unknown"}); err == nil {
 		t.Fatal("unregistered target accepted")
 	}
-	backend, udpBackend := dualTestListener(t, func(addr string) (net.PacketConn, error) { return net.ListenPacket("udp4", addr) })
-	defer udpBackend.Close()
+	backend, udpBackend := testutil.TCPUDP(t)
 	go func() {
 		var b [1500]byte
 		for {
@@ -82,7 +82,7 @@ func TestLANAssistedTransport(t *testing.T) {
 			io.Copy(c, c)
 		}
 	}()
-	front, udpFront := dualTestListener(t, func(addr string) (net.PacketConn, error) { return net.ListenPacket("udp4", addr) })
+	front, udpFront := testutil.TCPUDP(t)
 	udpFront.Close()
 	local := front.Addr().String()
 	front.Close()

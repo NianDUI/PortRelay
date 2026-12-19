@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"testing"
 	"time"
+
+	"portrelay/internal/testutil"
 )
 
 func tcpTestListener(t *testing.T) net.Listener {
@@ -26,25 +26,8 @@ func tcpTestListener(t *testing.T) net.Listener {
 	return l
 }
 
-// An ephemeral TCP port may already be occupied in the UDP namespace.
-func dualTestListener[T any](t *testing.T, bind func(string) (T, error)) (net.Listener, T) {
-	t.Helper()
-	for attempt := 0; ; attempt++ {
-		l := tcpTestListener(t)
-		u, err := bind(l.Addr().String())
-		if err == nil {
-			return l, u
-		}
-		l.Close()
-		if attempt >= 15 || !errors.Is(err, syscall.EADDRINUSE) {
-			t.Fatal(err)
-		}
-	}
-}
-
 func dualEcho(t *testing.T) string {
-	l, u := dualTestListener(t, func(addr string) (net.PacketConn, error) { return net.ListenPacket("udp4", addr) })
-	t.Cleanup(func() { u.Close() })
+	l, u := testutil.TCPUDP(t)
 	go func() {
 		for {
 			c, e := l.Accept()
@@ -97,7 +80,7 @@ func testRelayWithPacking(t *testing.T, dir, target string, quicEnabled, packed 
 	var l net.Listener
 	if quicEnabled {
 		var q *quicServer
-		l, q = dualTestListener(t, func(addr string) (*quicServer, error) { return startQUIC(t.Context(), addr, c, cfg, nil) })
+		l, q = testutil.DualListener(t, func(addr string) (*quicServer, error) { return startQUIC(t.Context(), addr, c, cfg, nil) })
 		t.Cleanup(func() { q.Close() })
 	} else {
 		l = tcpTestListener(t)
@@ -468,13 +451,8 @@ func TestQUICPortRelease(t *testing.T) {
 
 func TestTransportChoiceAndReuse(t *testing.T) {
 	dir := testKeys(t)
-	listener := tcpTestListener(t)
 	// Leave TCP unread while the UDP backend on the same port echoes.
-	udp, e := net.ListenPacket("udp4", listener.Addr().String())
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer udp.Close()
+	listener, udp := testutil.TCPUDP(t)
 	go func() {
 		buf := make([]byte, 100)
 		n, addr, e := udp.ReadFrom(buf)

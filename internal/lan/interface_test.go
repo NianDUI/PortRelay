@@ -14,6 +14,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
+
+	"portrelay/internal/testutil"
 )
 
 func TestServiceInterface(t *testing.T) {
@@ -25,16 +27,7 @@ func TestServiceInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer backend.Close()
-	udp, err := net.ListenPacket("udp4", backend.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer udp.Close()
+	backend, udp := testutil.TCPUDP(t)
 	go func() {
 		for {
 			c, e := backend.Accept()
@@ -59,7 +52,7 @@ func TestServiceInterface(t *testing.T) {
 	client := Config{Managed: true, Enabled: true, IP: "10.91.1.3", Listen: free(t)}
 	server.Peers = []Peer{{client.IP, Public(b), ""}}
 	client.Peers = []Peer{{server.IP, Public(a), fmt.Sprintf("127.0.0.1:%d", server.Listen)}}
-	local := free(t)
+	local := testutil.DualPort(t)
 	for _, udp := range []bool{false, true} {
 		server.Ports = append(server.Ports, Port{client.IP, dst, 8000, udp, true})
 		client.Ports = append(client.Ports, Port{server.IP, local, 8000, udp, false})

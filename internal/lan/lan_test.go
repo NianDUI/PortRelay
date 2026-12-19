@@ -7,6 +7,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"portrelay/internal/testutil"
 )
 
 func free(t *testing.T) uint16 {
@@ -26,16 +28,7 @@ func TestPair(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	backend, e := net.Listen("tcp4", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer backend.Close()
-	udp, e := net.ListenPacket("udp4", backend.Addr().String())
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer udp.Close()
+	backend, udp := testutil.TCPUDP(t)
 	go func() {
 		c, e := backend.Accept()
 		if e == nil {
@@ -51,7 +44,7 @@ func TestPair(t *testing.T) {
 		}
 	}()
 	dest := uint16(backend.Addr().(*net.TCPAddr).Port)
-	port, local := free(t), free(t)
+	port, local := free(t), testutil.DualPort(t)
 	addr := func(p uint16) string { return fmt.Sprintf("127.0.0.1:%d", p) }
 	left, right := "10.91.1.1", "10.91.1.2"
 	third, e := Key(t.TempDir() + "/key")

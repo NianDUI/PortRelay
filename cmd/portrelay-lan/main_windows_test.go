@@ -16,6 +16,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 	"portrelay/internal/lan"
 	"portrelay/internal/netchoice"
+	"portrelay/internal/testutil"
 	"portrelay/internal/winlan"
 )
 
@@ -202,7 +203,7 @@ func testRoutedEcho(t *testing.T, dialer *net.Dialer, local netip.Addr) string {
 	defer s.Close()
 	client := lan.Config{Enabled: true, Managed: true, IP: p.Local.String(), Listen: free(), Peers: []lan.Peer{{IP: remote.String(), PublicKey: lan.Public(a), Endpoint: fmt.Sprintf("127.0.0.1:%d", server.Listen)}}}
 	for _, svc := range p.Services {
-		client.Ports = append(client.Ports, lan.Port{Peer: remote.String(), Local: free(), Remote: svc.Port, UDP: svc.UDP})
+		client.Ports = append(client.Ports, lan.Port{Peer: remote.String(), Local: testutil.DualPort(t), Remote: svc.Port, UDP: svc.UDP})
 	}
 	w, e := lan.StartWithInterface(t.Context(), client, b, func(netip.Addr, []netip.Addr, int) (tun.Device, error) { return winlan.NewDevice(worker), nil })
 	if e != nil {
