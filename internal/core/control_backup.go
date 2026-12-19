@@ -51,3 +51,90 @@ func dialWithBackup[T any](ctx context.Context, addr string, backup int, limit t
 func (c *client) controlTLS(ctx context.Context, addr string, backup int, cfg *tls.Config, limit time.Duration) (*tls.Conn, error) {
 	return dialWithBackup(ctx, addr, backup, limit, func(d context.Context, a string) (*tls.Conn, error) { return c.dialControl(d, a, cfg, limit) })
 }
+
+// dialPeerControl overlaps only the authenticated control handshakes. A
+// delayed primary remains eligible until the shared deadline. The caller
+// sends the lease request on exactly one connection after this returns.
+func dialPeerControl(parent context.Context, addr string, backup int, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
+	if backup == 0 {
+		return dial(parent, addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || backup < 1 || backup > 65535 || port == strconv.Itoa(backup) {
+		return nil, fmt.Errorf("备用控制端口无效")
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	deadline, _ := ctx.Deadline()
+	timer := time.NewTimer(min(500*time.Millisecond, time.Until(deadline)/4))
+	defer timer.Stop()
+	type result struct {
+		index int
+		conn  net.Conn
+		err   error
+	}
+	// Unbuffered ownership transfer: if the caller exits, a late success
+	// cannot be queued with nobody left to close the connection.
+	results := make(chan result)
+	start := func(i int, target string) {
+		go func() {
+			c, err := dial(ctx, target)
+			select {
+			case results <- result{i, c, err}:
+			case <-ctx.Done():
+				if c != nil {
+					c.Close()
+				}
+			}
+		}()
+	}
+	start(0, addr)
+	delay := timer.C
+	var failures [2]error
+	failed := func() error {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		if delay != nil {
+			return fmt.Errorf("主控制端口 %s: %w", port, ctx.Err())
+		}
+		for i, err := range failures {
+			if err == nil {
+				failures[i] = ctx.Err()
+			}
+		}
+		return fmt.Errorf("主控制端口 %s: %w；备用控制端口 %d: %w", port, failures[0], backup, failures[1])
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, failed()
+		case <-delay:
+		case r := <-results:
+			if r.err == nil && ctx.Err() == nil {
+				return r.conn, nil
+			}
+			if r.conn != nil {
+				r.conn.Close()
+			}
+			if ctx.Err() != nil {
+				return nil, failed()
+			}
+			var invalid *tls.CertificateVerificationError
+			if errors.As(r.err, &invalid) {
+				return nil, r.err
+			}
+			failures[r.index] = r.err
+			if failures[0] != nil && failures[1] != nil {
+				return nil, failed()
+			}
+		}
+		if delay != nil && ctx.Err() == nil {
+			delay = nil
+			start(1, net.JoinHostPort(host, strconv.Itoa(backup)))
+		}
+	}
+}

@@ -5,7 +5,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -64,5 +68,134 @@ func TestBackupDeadlineAndIdentity(t *testing.T) {
 				t.Fatal("unexpected retry", kind)
 			}
 		}
+	}
+}
+
+func TestPeerControlOverlap(t *testing.T) {
+	const primary = "[::1]:32000"
+	const backup = "[::1]:31999"
+	for _, tc := range []struct {
+		name               string
+		main, alt, elapsed time.Duration
+		winner             int
+	}{
+		{"fast primary", 100, 200, 100, 0},
+		{"slow primary survives halfway", 1900, 2300, 1900, 0},
+		{"backup wins", 2600, 700, 1200, 1},
+		{"simultaneous success", 1200, 700, 1200, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				start := time.Now()
+				var calls atomic.Int32
+				x, a := net.Pipe()
+				y, b := net.Pipe()
+				defer a.Close()
+				defer b.Close()
+				got, err := dialPeerControl(ctx, primary, 31999, func(d context.Context, target string) (net.Conn, error) {
+					calls.Add(1)
+					end, _ := d.Deadline()
+					if end.Sub(start) != 3*time.Second {
+						t.Errorf("deadline shortened: %v", end.Sub(start))
+					}
+					// Deliberately finish after cancellation to test late result disposal.
+					if target == primary {
+						time.Sleep(tc.main * time.Millisecond)
+						return x, nil
+					}
+					if target != backup || time.Since(start) != 500*time.Millisecond {
+						t.Errorf("unexpected backup %s at %v", target, time.Since(start))
+					}
+					time.Sleep(tc.alt * time.Millisecond)
+					return y, nil
+				})
+				if err != nil || got == nil || time.Since(start) != tc.elapsed*time.Millisecond {
+					t.Fatalf("completed at %v: %v", time.Since(start), err)
+				}
+				if tc.winner == 0 && got != x || tc.winner == 1 && got != y {
+					t.Fatal("wrong connection")
+				}
+				got.Close()
+				if tc.elapsed < 500 {
+					if calls.Load() != 1 {
+						t.Fatal("unnecessary backup")
+					}
+					y.Close()
+				} else if calls.Load() != 2 {
+					t.Fatal("missing backup")
+				}
+				for _, c := range []net.Conn{a, b} {
+					c.SetReadDeadline(start.Add(4 * time.Second))
+					if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+						t.Fatal("unclosed connection", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestPeerControlFailure(t *testing.T) {
+	for _, kind := range []string{"refused", "certificate", "cancel", "deadline", "both"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				start := time.Now()
+				var calls atomic.Int32
+				refused := errors.New("refused")
+				altErr := errors.New("backup unavailable")
+				invalid := &tls.CertificateVerificationError{Err: errors.New("identity mismatch")}
+				conn, err := dialPeerControl(ctx, "127.0.0.1:32000", 31999, func(d context.Context, a string) (net.Conn, error) {
+					calls.Add(1)
+					switch kind {
+					case "certificate":
+						return nil, invalid
+					case "cancel":
+						cancel()
+						return nil, d.Err()
+					case "deadline":
+						<-d.Done()
+						return nil, d.Err()
+					}
+					if a == "127.0.0.1:32000" {
+						return nil, refused
+					}
+					if kind == "both" {
+						return nil, altErr
+					}
+					c, p := net.Pipe()
+					p.Close()
+					return c, nil
+				})
+				if conn != nil {
+					conn.Close()
+				}
+				switch kind {
+				case "certificate":
+					if calls.Load() != 1 || !errors.Is(err, invalid) {
+						t.Fatal(err)
+					}
+				case "cancel":
+					if calls.Load() != 1 || !errors.Is(err, context.Canceled) {
+						t.Fatal(err)
+					}
+				case "deadline":
+					if calls.Load() != 2 || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
+						t.Fatal(err)
+					}
+				case "both":
+					if !errors.Is(err, refused) || !errors.Is(err, altErr) {
+						t.Fatal(err)
+					}
+				default:
+					if err != nil || conn == nil || time.Since(start) != 0 {
+						t.Fatal("did not fail over immediately", err)
+					}
+				}
+			})
+		})
 	}
 }

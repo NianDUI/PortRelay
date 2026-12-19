@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -157,15 +158,19 @@ func openPeer(ctx context.Context, e meshExit, port int, cached bool) (net.Conn,
 		dialCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
 		defer cancel()
 	}
-	conn, err := dialWithBackup(dialCtx, addr, backup, 10*time.Second, func(ctx context.Context, addr string) (net.Conn, error) {
-		return (&tls.Dialer{Config: e.cfg}).DialContext(ctx, "tcp", addr)
+	conn, err := dialPeerControl(dialCtx, addr, backup, func(ctx context.Context, addr string) (net.Conn, error) {
+		conn, err := (&tls.Dialer{Config: e.cfg}).DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		if conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != exitALPN {
+			conn.Close()
+			return nil, fmt.Errorf("出口未启用网状转发")
+		}
+		return conn, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("节点互联失败: %w", err)
-	}
-	if conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != exitALPN {
-		conn.Close()
-		return nil, fmt.Errorf("出口未启用网状转发")
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
@@ -194,7 +199,8 @@ func (m *mesh) dialPeer(ctx context.Context, e meshExit, q meshRequest, st *path
 		usingCache := attempt == 0 && port != 0
 		conn, err := openPeer(ctx, e, port, usingCache)
 		if err != nil {
-			if usingCache && ctx.Err() == nil {
+			var invalid *tls.CertificateVerificationError
+			if usingCache && ctx.Err() == nil && !errors.As(err, &invalid) {
 				m.ports.forget(e.addr, cached)
 				port = 0
 				continue

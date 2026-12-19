@@ -364,6 +364,51 @@ func TestMeshFallback(t *testing.T) {
 		clear(first.ports.outbound)
 		first.ports.Unlock()
 	})
+	t.Run("StalledControlTLS", func(t *testing.T) {
+		isolated, inlet, _ := start(a)
+		isolated.directDial = first.directDial
+		probeClient := &client{cfg: cfg, dialer: cl.dialer, endpoints: []string{inlet.Addr().String()}}
+		stalled := listen()
+		done := make(chan error, 1)
+		go func() {
+			c, err := stalled.Accept()
+			if err == nil {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				_, err = io.Copy(io.Discard, c)
+			}
+			done <- err
+		}()
+		q := query()
+		q.Exits[0].ControlBackup = q.Exits[0].Port
+		q.Exits[0].Port = stalled.Addr().(*net.TCPAddr).Port
+		ctx, cancel := context.WithTimeout(t.Context(), 1600*time.Millisecond)
+		defer cancel()
+		stream, res, err := probeClient.connectMesh(ctx, 0, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		if res.Via == "" {
+			t.Fatal("expected relay path")
+		}
+		stream.SetDeadline(time.Now().Add(time.Second))
+		if _, err = stream.Write([]byte("once")); err != nil {
+			t.Fatal(err)
+		}
+		var echo [4]byte
+		if _, err = io.ReadFull(stream, echo[:]); err != nil || string(echo[:]) != "once" {
+			t.Fatal(err, echo)
+		}
+		select {
+		case err = <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("stalled primary was not closed")
+		}
+	})
 	t.Run("UDPExit", func(t *testing.T) {
 		q := query()
 		q.Route = "packet"
