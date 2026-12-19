@@ -251,6 +251,7 @@ func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *m
 	tc.GetConfigForClient = nil
 	tc.SessionTicketsDisabled = true
 	if g != nil && g.hub != nil {
+		tc.NextProtos = append(tc.NextProtos, rendezvousALPN)
 		tc.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return g.hub.clientConfig(tc), nil }
 	}
 	socket, err := net.ListenPacket(listenNetwork("udp", addr), addr)
@@ -275,6 +276,10 @@ func startQUIC(ctx context.Context, addr string, c config, cfg *tls.Config, g *m
 			go func() {
 				defer business.Done()
 				defer session.CloseWithError(0, "")
+				if session.ConnectionState().TLS.NegotiatedProtocol == rendezvousALPN {
+					g.hub.rendezvous(ctx, session)
+					return
+				}
 				for {
 					stream, err := session.AcceptStream(ctx)
 					if err != nil {

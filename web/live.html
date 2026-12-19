@@ -38,6 +38,9 @@
  <h3>端口规则</h3><p>共享时将本机服务发布至虚拟端口。访问时在本机 127.0.0.1 监听，连接对端虚拟端口。</p>
  <div id="lanPorts"></div><button id="addPort">添加规则</button>
  <label class="toggle"><input type="checkbox" id="lanManaged">受管模式 · 还需配置中心授权</label>
+ <label class="toggle"><input type="checkbox" id="lanAssist">自动互联 · P2P 优先，失败时通过配置中心中转</label>
+ <p>两端都需要受管模式和自动互联。开启后使用配置中心发现对端，双方会交换当前 UDP 地址，忽略手动填写的对端地址。中转只传输 WireGuard 加密包。</p>
+ <div id="lanLinks"></div>
  <label class="toggle"><input type="checkbox" id="lanEnabled">启用虚拟局域网</label>
  <button class="primary" id="lanSave">保存并应用</button></div></section>
  <section><h2>核心管理</h2><button id="toolRestart">重启核心</button><button id="toolDisconnect">断开全部</button><p id="toolInfo"></p></section>

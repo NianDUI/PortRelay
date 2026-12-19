@@ -28,6 +28,7 @@ type Port struct {
 	UDP, Share    bool
 }
 type Config struct {
+	Assist  bool `json:",omitempty"`
 	Managed bool `json:",omitempty"`
 	Enabled bool
 	IP      string
@@ -109,7 +110,10 @@ func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error
 			if e != nil || ep.Port() == 0 || ep.Addr().IsUnspecified() || ep.Addr().IsMulticast() || ep.Addr().Zone() != "" {
 				return nil, fmt.Errorf("对端需要 IP 和端口")
 			}
-			fmt.Fprintf(&text, "endpoint=%s\npersistent_keepalive_interval=25\n", ep)
+			fmt.Fprintf(&text, "endpoint=%s\n", ep)
+			if !c.Assist {
+				text.WriteString("persistent_keepalive_interval=25\n")
+			}
 		}
 	}
 	// Bind each shared service once. The allowed peer set is immutable

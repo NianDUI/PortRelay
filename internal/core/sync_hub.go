@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/quic-go/quic-go"
 	"io"
 	"net"
 	"os"
@@ -82,6 +83,7 @@ type syncReq struct {
 	Paths                      map[string]map[string][]pathStat
 }
 type syncResp struct {
+	Linked                 bool            `json:",omitempty"`
 	LAN                    *lanPolicy      `json:",omitempty"`
 	Address                string          `json:",omitempty"`
 	Released               bool            `json:",omitempty"`
@@ -105,11 +107,14 @@ type syncResp struct {
 	LastSeen               map[string]int64
 }
 type syncHub struct {
-	health  peerTable
-	remote  map[string]*remoteSlot
-	cards   map[string]lanCard
-	reports map[string]deviceReport
-	builds  map[string]string
+	lanPresence  map[lanPair]*quic.Conn
+	lanWait      map[lanPair]*lanWait
+	lanConnected map[lanPair]bool
+	health       peerTable
+	remote       map[string]*remoteSlot
+	cards        map[string]lanCard
+	reports      map[string]deviceReport
+	builds       map[string]string
 	sync.Mutex
 	path         string
 	owner, self  []byte
@@ -169,33 +174,42 @@ func syncRead(r io.Reader, v any) error {
 	}
 	return json.Unmarshal(data, v)
 }
-func exchange(ctx context.Context, n syncNode, cert tls.Certificate, q syncReq) (syncResp, error) {
-	q.BuildLabel = buildLabel
-	q.AppVersion = appVersion()
-	q.CoreVersion = release.CoreVersion
-	var reply syncResp
+func openSync(ctx context.Context, n syncNode, cert tls.Certificate) (net.Conn, error) {
 	c, err := x509.ParseCertificate(n.Cert)
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(c)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "server.portrelay", Certificates: []tls.Certificate{cert}, NextProtos: []string{syncALPN}}
 	d := &net.Dialer{Timeout: 7 * time.Second}
 	if err = configureDialer(d, "auto"); err != nil {
-		return reply, err
+		return nil, err
 	}
 	conn, err := dialWithBackup(ctx, net.JoinHostPort(n.Host, strconv.Itoa(n.Control)), n.ControlBackup, d.Timeout, func(ctx context.Context, addr string) (net.Conn, error) {
 		return (&tls.Dialer{NetDialer: d, Config: cfg}).DialContext(ctx, "tcp", addr)
 	})
 	if err != nil {
+		return nil, err
+	}
+
+	cs := conn.(*tls.Conn).ConnectionState()
+	if cs.NegotiatedProtocol != syncALPN || !bytes.Equal(cs.PeerCertificates[0].Raw, n.Cert) {
+		conn.Close()
+		return nil, fmt.Errorf("同步服务身份不匹配")
+	}
+	return conn, nil
+}
+func exchange(ctx context.Context, n syncNode, cert tls.Certificate, q syncReq) (syncResp, error) {
+	q.BuildLabel = buildLabel
+	q.AppVersion = appVersion()
+	q.CoreVersion = release.CoreVersion
+	var reply syncResp
+	conn, err := openSync(ctx, n, cert)
+	if err != nil {
 		return reply, err
 	}
 	defer conn.Close()
-	cs := conn.(*tls.Conn).ConnectionState()
-	if cs.NegotiatedProtocol != syncALPN || !bytes.Equal(cs.PeerCertificates[0].Raw, n.Cert) {
-		return reply, fmt.Errorf("同步服务身份不匹配")
-	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	limit := 12 * time.Second
@@ -273,6 +287,10 @@ func (h *syncHub) serve(conn *tls.Conn) {
 	}
 	conn.SetDeadline(time.Now().Add(55 * time.Second))
 	raw := cs.PeerCertificates[0].Raw
+	if q.Op == "lanLink" {
+		h.serveLANRelay(conn, raw, q.ID)
+		return
+	}
 	h.Lock()
 	if q.Op == "build" || q.Op == "package" {
 		allowed := h.allowed(raw, q.Op)

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -13,6 +14,8 @@ import (
 )
 
 type localLAN struct {
+	links     map[string]*lanLink
+	cancel    context.CancelFunc
 	policy    *lanPolicy
 	expiry    *time.Timer
 	until     time.Time
@@ -24,6 +27,7 @@ type localLAN struct {
 }
 
 func (m *manager) stopLAN() {
+	m.lan.stopLinks()
 	if m.lan.active != nil {
 		m.lan.active.Close()
 		m.lan.active = nil
@@ -55,12 +59,29 @@ func (m *manager) startLAN() error {
 				return nil
 			}
 		}
-		m.lan.active, e = lan.Start(m.ctx, cfg, key)
+		effective := cfg
+		if cfg.Assist {
+			if !cfg.Managed {
+				return errors.New("自动互联需要受管模式")
+			}
+			cfg, e = m.linkConfig(cfg)
+		}
 		if e == nil {
-			m.lan.effective = cfg
+			m.lan.active, e = lan.Start(m.ctx, cfg, key)
+		}
+		if e == nil {
+			m.lan.effective = effective
+			if len(m.lan.links) > 0 {
+				ctx, cancel := context.WithCancel(m.ctx)
+				m.lan.cancel = cancel
+				for _, l := range m.lan.links {
+					go l.run(ctx)
+				}
+			}
 		}
 	}
 	if e != nil {
+		m.lan.stopLinks()
 		m.lan.lastError = e.Error()
 	} else {
 		m.lan.lastError = ""
@@ -93,6 +114,10 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		c := input.Config
 		c.Managed = input.Managed != nil && *input.Managed
+		if c.Assist && !c.Managed {
+			http.Error(w, "自动互联需要受管模式", 400)
+			return
+		}
 		if m.paused && c.Enabled {
 			http.Error(w, "请先开启转发", 409)
 			return
@@ -119,7 +144,7 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "allowed": len(m.lan.effective.Ports), "publicKey": lan.Public(k), "error": m.lan.lastError})
+	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
 }
 
 type managedFile struct{ ManagedConfig *lan.Config }

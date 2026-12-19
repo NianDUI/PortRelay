@@ -268,6 +268,7 @@ async function changeRuntime(key){
 $('powerButton').onclick=$('toolPower').onclick=()=>changeRuntime('forwarding')
 $('loginSwitch').onclick=()=>changeRuntime('autoStart')
 function updateTools(s){
+ if(view==='utilities'&&s.lanRuntime&&!$('lanEditor').hidden&&!$('lanSave').disabled)drawLANStatus(s.lanRuntime)
  const nodes=s.config.relays||[]
  patchHTML($('toolRates'),nodes.map(n=>'<div '+(n.disabled?'data-inactive ':'')+'class="row rateRow"><div class="nodeName">'+esc(n.host)+'<p>'+esc(s.interfaces[n.host]||'未启用')+'</p></div>'+bandwidth(n,s)+results(n,s)+speedButton(n,s)+'</div>'+(s.speedError[n.host]?'<p class="error">'+esc(s.speedError[n.host])+'</p>':'')).join(''))
  $('toolInfo').textContent='PID '+s.pid+' · '+s.config.web+' · '+s.certificate
@@ -1226,6 +1227,7 @@ async function refreshLANStatus(){
  if(r.ok)drawLANStatus(await r.json())
 }
 function drawLANStatus(x){
+ patchHTML($('lanLinks'),Object.entries(x.links||{}).sort().map(([ip,v])=>'<div class="remoteLine"><span>'+esc(ip)+' · 已发送 · 直连 '+size(v.Direct)+' / 中转 '+size(v.Relay)+'</span><b>'+esc(v.Status)+'</b></div>').join(''))
  $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中 · '+(x.allowed??x.config.Ports?.length??0)+' 条生效规则':'虚拟网络未启用')
 }
 function renderLANAccess(p){
@@ -1290,7 +1292,7 @@ $('lanGrant').onclick=()=>{
 let savedManaged=false
 async function lanSettings(save){
  const read=id=>[...$(id).children].map(el=>Object.fromEntries([...el.querySelectorAll('[data-lan]')].map(x=>[x.dataset.lan,x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value.trim()])))
- const cfg={Managed:$('lanManaged').checked,Enabled:$('lanEnabled').checked,IP:$('lanIP').value.trim(),Listen:Number($('lanPort').value),Peers:read('lanPeers'),Ports:read('lanPorts')}
+ const cfg={Assist:$('lanAssist').checked,Managed:$('lanManaged').checked,Enabled:$('lanEnabled').checked,IP:$('lanIP').value.trim(),Listen:Number($('lanPort').value),Peers:read('lanPeers'),Ports:read('lanPorts')}
  if(save&&savedManaged&&!cfg.Managed&&!confirm('关闭受管模式后，仅按本机设置开放端口，中心撤销将不再生效。继续？'))return
  $('lanOpen').disabled=$('lanSave').disabled=true
  try{
@@ -1299,6 +1301,7 @@ async function lanSettings(save){
   const x=await res.json(),c=x.config
   drawLANStatus(x)
   savedManaged=$('lanManaged').checked=!!c.Managed
+  $('lanAssist').checked=!!c.Assist
   $('lanKey').value=x.publicKey;$('lanIP').value=c.IP||'10.91.1.1';$('lanPort').value=c.Listen||51820;$('lanEnabled').checked=c.Enabled
   $('lanPeers').replaceChildren();$('lanPorts').replaceChildren()
   for(const p of c.Peers||[])lanRow(true,p)
@@ -1320,6 +1323,8 @@ for(const action of ['lanAllocate','lanRelease'])$(action).onclick=async()=>{
  }catch(e){msg.textContent=e.message}
  finally{$('lanAllocate').disabled=$('lanRelease').disabled=$('lanSave').disabled=false}
 }
+$('lanAssist').onchange=()=>{if($('lanAssist').checked)$('lanManaged').checked=true}
+$('lanManaged').onchange=()=>{if(!$('lanManaged').checked)$('lanAssist').checked=false}
 $('lanOpen').onclick=()=>lanSettings(false)
 $('lanSave').onclick=()=>lanSettings(true)
 
