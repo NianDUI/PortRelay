@@ -73,6 +73,14 @@ git push origin refs/tags/v1.1.13
 
 当本机到中转节点的上传速度较低时，可在 GitHub 正式发布后运行 `./scripts/fleet.sh pull [节点清单]`。本机需要与公开版本一致的签名 dist，目标节点需要 curl 或 GNU Wget、sha256sum 和 GitHub HTTPS 访问能力。脚本先验证本地签名与文件，再通过 SSH 发送版本、构建号和摘要。节点以 portrelay 用户下载清单及本架构的 Linux 核心。两份摘要均匹配后才提交给管理进程验证签名和切换。仅支持公开发布，无需在节点保存 GitHub 令牌。仅发布到应用内通道时继续使用 `core`。同一节点一次只运行一种升级方式。
 
+## Android 模拟器切网回归
+
+在 Apple Silicon Mac 上安装 Android SDK 的 emulator、platform-tools 和 `system-images;android-31;google_apis;arm64-v8a`。如 SDK 位于非默认目录，设置 `ANDROID_HOME`。构建 APK 后在仓库根目录运行 `python3 scripts/test-android-switch.py`。
+
+脚本使用空白临时 AVD，要求模拟器端口 5584 空闲。启动后核对随机生成的 AVD 名，再安装 `dist/PortRelay-android-arm64.apk`。目标为模拟器的宿主机别名，宿主机只在回环地址提供临时 TCP 和 UDP 回显。脚本在临时模拟器上交替启用数据网络、Wi-Fi、数据网络、Wi-Fi。每轮先确认出口稳定并连续两次直接收发 UDP，再经过应用验证新建连接。每次切换都核对核心 PID、界面返回的出口、TCP 源地址和两种协议的回显内容。
+
+模拟器中的 `eth0` 是模拟网络。移动运营商切换、已有连接存续和真机耗电需单独验证。
+
 ## Android 真机后台验收
 
 使用已授权的 Android 真机和默认管理端口 16380。采样在手机上运行，切换无线网络时无需保持 ADB 连接。记录按开机时长计时，不申请唤醒锁，不修改充电状态、网络或系统电源策略。输出仅含设备类型、构建号、耗电读数、核心进程号、网络类型和网络标识摘要。切网和耗电分别测试，避免高频访问干扰耗电数据。
