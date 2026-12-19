@@ -6,11 +6,52 @@ mode=${1:-check}
 remote(){ ssh "${args[@]}" "root@$host" "$@"; }
 state=/opt/portrelay/state/cores
 current(){ remote "cat $state/running.json" </dev/null | python3 -c 'import json,sys;print(int(json.load(sys.stdin)["Build"]))'; }
-while read -r host port via;do
+failed=0
+checked=0
+while read -r host port via || [[ -n $host ]];do
   [[ -n $host && $host != '#'* ]] || continue
-  args=(-o BatchMode=yes -o ServerAliveInterval=12 -o ServerAliveCountMax=5 -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -p "$port")
+  timeout=10
+  if [[ $mode == check && -n $via ]];then
+    timeout=20
+    if [[ $via == *,* ]];then timeout=35;fi
+  fi
+  args=(-o BatchMode=yes -o ServerAliveInterval=12 -o ServerAliveCountMax=5 -o StrictHostKeyChecking=yes -o "ConnectTimeout=$timeout" -p "$port")
   if [[ -n $via ]];then args+=(-J "$via");fi
   printf '%s ' "$host"
+  if [[ $mode == check ]];then
+    checked=$((checked+1))
+    if ! remote 'LC_ALL=C sh -s' <<'CHECK' | python3 scripts/fleet-status.py
+set -eu
+cd /opt/portrelay
+systemctl is-active --quiet portrelay
+if test -f state/cores/running.json;then
+  tr -d '[:space:]' <state/cores/running.json; echo
+  pid=$(tr -d '[:space:]' <state/cores/running.json | grep -Eo '"PID":[0-9]+' | cut -d: -f2)
+else
+  pid=$(systemctl show --property MainPID --value portrelay)
+  printf '{"PID":%s}\n' "$pid"
+fi
+case "$pid" in ''|0|*[!0-9]*) exit 1;; esac
+sockets=$(ls -l "/proc/$pid/fd" | sed -n 's/^.*socket:\[\([0-9]*\)\]$/\1/p')
+test -n "$sockets"
+for proto in tcp udp;do
+  state=0A
+  if [ "$proto" = udp ];then state=07;fi
+  set -- "/proc/net/$proto"
+  if test -r "/proc/net/${proto}6";then set -- "$@" "/proc/net/${proto}6";fi
+  printf '%s\n' "$sockets" | awk -v proto="$proto" -v state="$state" '
+    NR==FNR {owned[$1]=1;next}
+    $4==state && ($10 in owned) {split($2,addr,":");print proto,addr[2]}' - "$@"
+done
+printf 'config %s\n' "$pid"
+cat server.json
+CHECK
+    then
+      failed=$((failed+1))
+      echo "$host 检查失败，继续下一台" >&2
+    fi
+    continue
+  fi
   remote 'uname -m;systemctl is-active portrelay; /opt/portrelay/portrelay-linux version 2>/dev/null || echo legacy; if test -f /opt/portrelay/state/cores/running.json;then cat /opt/portrelay/state/cores/running.json;fi' </dev/null
   if [[ $mode == apply ]];then
     PORTRELAY_RELEASE=signed ./scripts/deploy.sh "$host" "$port" "$via" </dev/null
@@ -68,3 +109,8 @@ PULL
     echo "核心构建号 $new"
   fi
 done < "${2:-scripts/fleet.txt}"
+
+if [[ $mode == check ]];then
+  printf '检查 %d 台，失败 %d 台\n' "$checked" "$failed"
+  [[ $checked -gt 0 && $failed -eq 0 ]]
+fi

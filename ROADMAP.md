@@ -12,6 +12,9 @@
 
 ### 2026-12-20　1.2.0 之后的开发分支
 
+- [x] [Windows Server 2022 临时测试机验收](https://github.com/NianDUI/PortRelay/actions/runs/50517775071) 实际创建 Wintun，经命名管道和 WireGuard 回显 TCP 16,384 字节、UDP 1,000 字节，并核对地址冲突及断开后路由清理。测试两端在同一权限级别，未覆盖个人桌面 UAC。
+- [x] 对四台托管中转完成只读检查。检查时核心均为构建 24，主端口 32000 的 TCP 和 UDP 均由运行中的核心监听，四台均未配置备用端口。此项未验证公网可达性。
+
 - [x] [Windows 系统网卡](docs/network-evaluation.md#windows-系统虚拟网卡开发版x64) 已接入 Wintun、命名管道和受管规则，增加独立组件构建及临时测试机验收。真实桌面 UAC 与签名安装待验证。
 
 - [x] [macOS 临时系统网卡](docs/network-evaluation.md#macos-系统虚拟网卡开发版) 已接入桌面端并完成隔离测试。当前 Mac 的 10.91.1.1 经 utun4，只读检查已拒绝冲突，系统组件独立打包，开发机缺少 Developer ID 签名证书。签名、公证、真实授权、路由和异常退出清理待验证。
