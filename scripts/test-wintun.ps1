@@ -19,5 +19,9 @@ Copy-Item -LiteralPath $dll -Destination $work
 $fixture = Join-Path $work 'TestLAN.exe'
 go test -c -o $fixture ./cmd/portrelay-lan
 if ($LASTEXITCODE -ne 0) { throw 'LAN test build failed' }
-& $fixture -test.v -test.timeout=80s -test.run '^TestIsolatedWintun$'
+# PowerShell splits unquoted dotted options. Require the named test to
+# actually pass, since go's testing package also exits zero on a skip.
+$log = Join-Path $work 'wintun-test.log'
+& $fixture '-test.v' '-test.timeout=80s' '-test.run=^TestIsolatedWintun$' | Tee-Object -FilePath $log
 if ($LASTEXITCODE -ne 0) { throw 'Wintun regression failed' }
+if (!(Select-String -LiteralPath $log -Pattern '^--- PASS: TestIsolatedWintun ' -Quiet)) { throw 'Wintun test did not run' }
