@@ -92,13 +92,17 @@ inventory() {
   gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | select(.state=="uploaded") | [.name,.digest] | @tsv' | LC_ALL=C sort
 }
 inventory > "$work/remote"
+pending=()
 for f in "${assets[@]}"; do
   hash=$(shasum -a 256 "$f" | awk '{print $1}')
   printf '%s\tsha256:%s\n' "$f" "$hash" >> "$work/local"
   if grep -Fxq "$f"$'\t'"sha256:$hash" "$work/remote"; then continue; fi
   echo "上传 $f"
-  gh release upload "$tag" "$f" -R "$repo" --clobber
+  pending+=("$f")
 done
+if (( ${#pending[@]} )); then
+  gh release upload "$tag" "${pending[@]}" -R "$repo" --clobber
+fi
 LC_ALL=C sort "$work/local" > "$work/expected"
 inventory > "$work/remote"
 diff -u "$work/expected" "$work/remote" || die "远端文件或摘要不一致，保留草稿"

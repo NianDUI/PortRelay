@@ -11,11 +11,11 @@ import (
 	"runtime"
 )
 
-const Version = "1.2.1"
-const Build = 25
+const Version = "1.2.2"
+const Build = 26
 const CoreAPI = 1
-const CoreBuild = 25
-const CoreVersion = "1.2.1"
+const CoreBuild = 26
+const CoreVersion = "1.2.2"
 
 var CoreFiles = map[string]string{"darwin-arm64": "core-darwin-arm64", "windows-amd64": "core-windows-amd64.exe", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}
 
