@@ -33,9 +33,9 @@ Mac 的 mac/Icon.swift 定义 Dock 及菜单栏图标。修改后在 Mac 上运�
 - `pwsh -NoProfile -File scripts/test-install-windows.ps1` 使用临时目录验证安装文件的替换和回滚，模拟快捷方式与启动信号。Windows 实际桌面仍使用 `scripts/test-windows.ps1` 检查核心控制。
 - 签名核心集成测试需准备独立的可信目录。放入旧版客户端程序 `old`、当前配置中心程序 `current`（Windows 均追加 `.exe`）、已签名的 `release.json` 和对应的 `core-darwin-arm64` 或 `core-windows-amd64.exe`。旧客户端构建号必须低于签名核心。将环境变量 `PORTRELAY_UPGRADE_FIXTURE` 指向该目录，运行 `go test -run '^TestSignedUpgradeIntegration$' -count=1 -v ./internal/core`。测试会执行目录中的两个程序，在回环地址启动临时配置中心和回显服务，不读取正式配置。未设置时自动跳过。
 
-- 关闭现有客户端后，在 Windows 桌面运行 `./scripts/test-windows.ps1 -Package <安装包路径> -CheckWindow`。脚本在临时目录检查托盘就绪、静默启动、重复实例、自启开关、暂停与重启，并两次打开和关闭 WebView2 窗口。检查登录项时使用临时 APPDATA。省略 `-CheckWindow` 可跳过窗口测试。
+- 关闭现有客户端后，在 Windows 桌面运行 `./scripts/test-windows.ps1 -Package <安装包路径> -CheckWindow`。脚本在临时目录检查托盘就绪、静默启动、重复实例、自启开关、暂停与重启，分别通过托盘左键通知和重复启动打开 WebView2 窗口，关闭窗口后核对核心进程。托盘通知限定到测试进程，不移动鼠标。检查登录项时使用临时 APPDATA。省略 `-CheckWindow` 可跳过窗口测试。
 
-- `./scripts/test-native-windows.ps1 -Package <安装包路径>` 使用 Windows Shell 在临时目录创建快捷方式，并检查升级及启动失败后的文件恢复。仓库 Actions 中可手动运行 Windows validation。实际登录、托盘点击和切网仍需单独验收。
+- `./scripts/test-native-windows.ps1 -Package <安装包路径>` 使用 Windows Shell 在临时目录创建快捷方式，并检查升级及启动失败后的文件恢复。仓库 Actions 中可手动运行 Windows validation。托管临时机还会模拟 WebView2 版本查询返回空值，检查系统默认浏览器是否加载管理页并发起实时事件请求。该测试通过临时回环服务提供页面，不卸载运行时。实际登录、鼠标点击托盘和切网仍需单独验收。
 
 - 在 Mac 构建完发行包后运行 python3 scripts/test-handoff.py。测试使用临时目录、隔离证书和本地回显服务，覆盖启动失败回滚、两代进程长连接及手动回退。
 
