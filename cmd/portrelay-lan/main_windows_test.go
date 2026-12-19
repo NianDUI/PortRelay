@@ -150,7 +150,9 @@ func testRoutedEcho(t *testing.T, dialer *net.Dialer, local netip.Addr) string {
 		t.Fatal(e)
 	}
 	defer tcp.Close()
-	udp, e := net.ListenPacket("udp4", tcp.Addr().String())
+	// Windows can reserve different port ranges for TCP and UDP. Only
+	// the virtual service must share a port across both protocols.
+	udp, e := net.ListenPacket("udp4", "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -187,7 +189,11 @@ func testRoutedEcho(t *testing.T, dialer *net.Dialer, local netip.Addr) string {
 	}
 	server := lan.Config{Managed: true, Enabled: true, IP: remote.String(), Listen: free(), Peers: []lan.Peer{{IP: p.Local.String(), PublicKey: lan.Public(b)}}}
 	for _, s := range p.Services {
-		server.Ports = append(server.Ports, lan.Port{Peer: p.Local.String(), Local: uint16(tcp.Addr().(*net.TCPAddr).Port), Remote: s.Port, UDP: s.UDP, Share: true})
+		port := tcp.Addr().(*net.TCPAddr).Port
+		if s.UDP {
+			port = udp.LocalAddr().(*net.UDPAddr).Port
+		}
+		server.Ports = append(server.Ports, lan.Port{Peer: p.Local.String(), Local: uint16(port), Remote: s.Port, UDP: s.UDP, Share: true})
 	}
 	s, e := lan.Start(t.Context(), server, a)
 	if e != nil {
