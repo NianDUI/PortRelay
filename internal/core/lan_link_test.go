@@ -145,14 +145,54 @@ func TestLANAssistedTransport(t *testing.T) {
 			t.Fatal("UDP echo mismatch")
 		}
 	}
-	echo("direct")
-	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
-		if link.directBytes.Load() == 0 || link.relayBytes.Load() != 0 {
-			t.Fatal("direct traffic crossed relay", link.directBytes.Load(), link.relayBytes.Load())
+	// WireGuard handshake packets can precede direct reachability. Compare
+	// counter deltas over the echo itself, not the lifetime of the link.
+	checkDirect := func(label string) {
+		t.Helper()
+		a, b := s.lan.links[y], c.lan.links[x]
+		tx, rx := a.directBytes.Load(), b.directBytes.Load()
+		ra, rb := a.relayBytes.Load(), b.relayBytes.Load()
+		echo(label)
+		if a.directBytes.Load() <= tx || b.directBytes.Load() <= rx || a.relayBytes.Load() != ra || b.relayBytes.Load() != rb {
+			t.Fatal(label, "expected bidirectional direct traffic only")
 		}
 	}
-	// Losing the discovery server alone need not break an established
-	// path. Close the client UDP transports to simulate a network change.
+	checkDirect("direct")
+	// A short outage can recover on the same UDP endpoint. No application
+	// traffic between outages should be required to re-arm fallback.
+	for attempt := 1; attempt <= 2; attempt++ {
+		left, right := c.lan.links[x], s.lan.links[y]
+		before := right.relayBytes.Load()
+		left.direct.Load().last.Store(0)
+		echo(fmt.Sprintf("transient-loss-%d", attempt))
+		if right.relayBytes.Load() <= before {
+			t.Fatalf("outage %d: reply did not use relay", attempt)
+		}
+		wait("same-endpoint recovery", func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
+	}
+	// Only one endpoint loses its UDP socket. The other one still has a
+	// recent direct probe and must return traffic via the relay immediately.
+	clientLink := c.lan.links[x]
+	oldTx, oldRx := clientLink.relayBytes.Load(), s.lan.links[y].relayBytes.Load()
+	old := clientLink.direct.Load()
+	must(old.transport.Close())
+	until := time.Now().Add(time.Second)
+	for clientLink.direct.Load() == old && time.Now().Before(until) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if clientLink.direct.Load() == old || !clientLink.relayed.Load() {
+		t.Fatal("client did not fall back")
+	}
+	echo("one-sided-loss")
+	if clientLink.relayBytes.Load() <= oldTx || s.lan.links[y].relayBytes.Load() <= oldRx {
+		t.Fatal("one-sided loss: reply did not cross relay")
+	}
+	wait("rediscovery", func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
+	if clientLink.direct.Load() == old {
+		t.Fatal("reused closed transport")
+	}
+	checkDirect("direct-again")
+	// Now stop both transports and discovery.
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
 		if d := link.direct.Load(); d != nil {
 			d.transport.Close()

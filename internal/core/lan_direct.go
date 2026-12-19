@@ -40,23 +40,36 @@ func (h *syncHub) rendezvous(ctx context.Context, q *quic.Conn) {
 	p := lanPair{fingerprint(certs[0].Raw), req.Peer}
 	inverse := lanPair{p.peer, p.local}
 	h.Lock()
-	if !h.canPair(p) || h.lanPresence[p] != nil {
+	if !h.canPair(p) {
 		h.Unlock()
 		return
 	}
 	if h.lanPresence == nil {
 		h.lanPresence = map[lanPair]*quic.Conn{}
 	}
+	// A lost UDP socket cannot tell the hub to close its old session.
+	// Only a freshly authenticated connection for this exact pair can
+	// replace it. Never let the old handler remove its replacement.
+	old := h.lanPresence[p]
 	h.lanPresence[p] = q
 	h.Unlock()
-	defer func() { h.Lock(); delete(h.lanPresence, p); h.Unlock() }()
+	if old != nil {
+		old.CloseWithError(0, "")
+	}
+	defer func() {
+		h.Lock()
+		if h.lanPresence[p] == q {
+			delete(h.lanPresence, p)
+		}
+		h.Unlock()
+	}()
 	var last string
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	sent := time.Time{}
 	for {
 		h.Lock()
-		valid, changed, remote := h.canPair(p), h.changed, h.lanPresence[inverse]
+		valid, changed, remote := h.lanPresence[p] == q && h.canPair(p), h.changed, h.lanPresence[inverse]
 		h.Unlock()
 		if !valid {
 			return
@@ -203,8 +216,10 @@ func (l *lanLink) directPackets(ctx context.Context, t *quic.Transport) {
 	for ctx.Err() == nil {
 		d := l.direct.Load()
 		interval := time.Second
+		var previous int64
 		var probe [17]byte
 		if d != nil {
+			previous = d.last.Load()
 			if d.ready() {
 				interval = 4 * time.Second
 			}
@@ -215,14 +230,14 @@ func (l *lanLink) directPackets(ctx context.Context, t *quic.Transport) {
 			t.WriteTo(probe[:], d.addr)
 		}
 		wait, cancel := context.WithTimeout(ctx, interval)
-		err := l.readDirect(wait, t, d, probe)
+		err := l.readDirect(wait, t, d, probe, previous)
 		cancel()
 		if err != context.DeadlineExceeded {
 			return
 		}
 	}
 }
-func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *lanDirect, probe [17]byte) error {
+func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *lanDirect, probe [17]byte, previous int64) error {
 	var packet [1501]byte
 	for {
 		n, from, err := t.ReadNonQUICPacket(wait, packet[:])
@@ -239,7 +254,8 @@ func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *l
 				packet[0] = 0x1b
 				t.WriteTo(packet[:n], d.addr)
 			} else if packet[0] == 0x1b && pending == d && bytes.Equal(packet[1:n], probe[1:]) {
-				d.last.Store(time.Now().UnixNano())
+				// A reply to a challenge sent before a fallback is stale.
+				d.last.CompareAndSwap(previous, time.Now().UnixNano())
 				pending = nil
 			}
 			continue

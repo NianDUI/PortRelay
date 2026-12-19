@@ -132,6 +132,14 @@ func (l *lanLink) pump(ctx context.Context, c net.Conn) {
 			if _, err := io.ReadFull(c, buf[:size]); err != nil || !wirePacket(buf[:size]) {
 				return
 			}
+			// When a peer loses UDP, reply on the paired relay before passing
+			// its packet to WireGuard. Reset only a positive probe result.
+			// A probe started in relay mode can still confirm recovery.
+			if d := l.direct.Load(); d != nil {
+				if last := d.last.Load(); last != 0 {
+					d.last.CompareAndSwap(last, 0)
+				}
+			}
 			if _, err := l.socket.WriteToUDP(buf[:size], l.local); err != nil {
 				return
 			}
