@@ -42,7 +42,11 @@ tmp=$(mktemp -d ./stage.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 base="https://github.com/NianDUI/PortRelay/releases/download/v$2"
 fetch() {
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 --retry 2 "$base/$1" -o "$tmp/$1"
+  if command -v curl >/dev/null;then
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 --retry 2 "$base/$1" -o "$tmp/$1"
+  else
+    wget --no-config --https-only --timeout=30 --tries=3 -q -O "$tmp/$1" "$base/$1"
+  fi
   printf '%s  %s\n' "$2" "$tmp/$1" | sha256sum -c -
 }
 fetch release.json "$5"

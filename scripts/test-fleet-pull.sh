@@ -33,3 +33,11 @@ for part in manifest binary; do
 done
 download "$manifest" "$binary"
 [[ -x core-24 && $(cat core-24) == portrelay-linux-amd64 && $(cat pending.json) == release.json ]]
+
+# Exercise the Wget path even if the build host has curl installed.
+sed 's/if command -v curl >\/dev\/null;then/if false;then/' download > wget-stage
+grep -q 'if false;then' wget-stage
+sed 's/= -o/= -O/' curl > wget
+chmod +x wget
+sh -se -- "$work" 1.2.0 25 arm64 "$manifest" "$(hash portrelay-linux-arm64)" < wget-stage
+[[ -x core-25 && $(cat core-25) == portrelay-linux-arm64 ]]
