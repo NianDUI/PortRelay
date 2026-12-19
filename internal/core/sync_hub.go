@@ -85,6 +85,7 @@ type syncReq struct {
 	Paths                      map[string]map[string][]pathStat
 }
 type syncResp struct {
+	SupportsBackupRefresh  bool            `json:",omitempty"`
 	Linked                 bool            `json:",omitempty"`
 	LAN                    *lanPolicy      `json:",omitempty"`
 	Address                string          `json:",omitempty"`
@@ -530,6 +531,18 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 			return out, err
 		}
 		switch q.Op {
+		case "refreshBackups":
+			if !owner || !h.primary() || current.Version == 0 || q.Base != current.Version || len(q.Nodes) != 0 {
+				return out, conflict
+			}
+			nodes, code, err := backupPlan(current.Profile, next.Nodes)
+			if err != nil {
+				return out, err
+			}
+			if code != q.Code {
+				return out, fmt.Errorf("备用端口或名单已变化，请重新核对")
+			}
+			next.Nodes = nodes
 		case "refreshNodes":
 			if !owner || !h.primary() || current.Version == 0 || q.Base != current.Version {
 				return out, conflict
@@ -693,6 +706,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		}
 	}
 	out.Sequence = h.data.Sequence
+	out.SupportsBackupRefresh = owner && h.primary()
 	out.Nodes = h.data.Nodes
 	v := h.data.current()
 	if v.Version > 0 {

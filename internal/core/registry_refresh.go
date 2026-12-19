@@ -39,6 +39,40 @@ func registrationPlan(p profile, primary syncNode) ([]syncNode, string, error) {
 	return nodes, fingerprint(raw), nil
 }
 
+// Bind confirmation to both snapshots. Registry membership can change
+// independently of the shared profile version.
+func backupPlan(p profile, old []syncNode) ([]syncNode, string, error) {
+	if len(old) == 0 {
+		return nil, "", fmt.Errorf("尚未登记同步节点")
+	}
+	nodes := append([]syncNode(nil), old...)
+	for i, n := range old {
+		found := false
+		for _, r := range p.Config.Relays {
+			if r.Host != n.Host {
+				continue
+			}
+			if found || r.Disabled || r.Type == "tcp" || r.Control == 0 || r.Control != n.Control || !bytes.Equal(n.Cert, p.Pins[n.Host]) || !certValid(n.Cert, true) || !validBackup(r.Control, r.ControlBackup, r.Ports) {
+				return nil, "", fmt.Errorf("请先核对已登记节点 %s 的状态、证书及端口", n.Host)
+			}
+			found = true
+			nodes[i].ControlBackup = r.ControlBackup
+		}
+		if !found {
+			return nil, "", fmt.Errorf("共享配置缺少已登记节点 %s，请先核对节点名单", n.Host)
+		}
+	}
+	raw, _ := json.Marshal([2][]syncNode{old, nodes})
+	return nodes, fingerprint(raw), nil
+}
+
+func backupLabel(port int) string {
+	if port == 0 {
+		return "未设置"
+	}
+	return fmt.Sprint(port)
+}
+
 func (a *syncAgent) refreshNodes(ctx context.Context, x syncAction) (map[string]string, error) {
 	v := a.status()
 	if !v.Owner || v.Pending || v.Offline || v.Conflict || len(a.local.Nodes) == 0 || x.Base != a.local.Version {
@@ -47,6 +81,32 @@ func (a *syncAgent) refreshNodes(ctx context.Context, x syncAction) (map[string]
 	cfg := a.current()
 	if configDigest(cfg) != a.local.Digest {
 		return nil, fmt.Errorf("本机配置有变更，请先同步")
+	}
+	if x.Action == "previewBackups" || x.Action == "refreshBackups" {
+		nodes, code, err := backupPlan(a.profile(cfg), a.local.Nodes)
+		if err != nil {
+			return nil, err
+		}
+		if x.Action == "previewBackups" {
+			var lines []string
+			for i, n := range nodes {
+				old := a.local.Nodes[i].ControlBackup
+				if old != n.ControlBackup {
+					lines = append(lines, fmt.Sprintf("%s · %s → %s", n.Host, backupLabel(old), backupLabel(n.ControlBackup)))
+				}
+			}
+			return map[string]string{"code": code, "preview": strings.Join(lines, "\n")}, nil
+		}
+		if x.Code != code {
+			return nil, fmt.Errorf("备用端口或名单已变化，请重新核对")
+		}
+		// Use the existing control pair until the primary commits. Existing
+		// replicas follow its mirror stream without any new setup grants.
+		resp, err := exchange(ctx, a.local.Nodes[0], a.cert, syncReq{Op: "refreshBackups", Base: x.Base, Code: code})
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.record(resp, "", false)
 	}
 	nodes, code, err := registrationPlan(a.profile(cfg), a.local.Nodes[0])
 	if err != nil {

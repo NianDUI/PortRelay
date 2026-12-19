@@ -159,7 +159,7 @@ func (d registry) checkWriterSchema(q syncReq) error {
 		return nil
 	}
 	switch q.Op {
-	case "setup", "refreshNodes":
+	case "setup", "refreshNodes", "refreshBackups":
 		for _, n := range d.Nodes {
 			if n.ControlBackup != 0 && schema < backupSchema {
 				return fmt.Errorf("请先升级本机核心，避免覆盖配置中心的备用控制端口")

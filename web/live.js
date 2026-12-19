@@ -881,7 +881,7 @@ function drawDevices(d){
  (d.ID?'<p>本机指纹 · <code>'+esc(d.ID.slice(0,16))+'</code></p>':'')+
  (d.Replicas?.length?'<p>只读副本 · '+esc(d.Replicas.join(' · '))+'</p>':'')+
  '<p>'+esc(d.Message||'请在管理设备上生成一次性配对码')+'</p>')
- patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
+ patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?(d.SupportsBackupRefresh?syncButton('refreshBackups','同步备用端口'):'')+syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
  let html=''
  if(d.Conflict)html+='<section><h3>选择保留的版本</h3>'+configPreview(d.Preview)+'<div class="tools">'+syncButton('download','使用共享版本')+(d.Writer?syncButton('push','发布本机版本'):'')+'</div></section>'
  const devices=(d.Devices||[]).sort((a,b)=>Number(b.Pending)-Number(a.Pending)||a.ID.localeCompare(b.ID))
@@ -953,9 +953,15 @@ $('devices').onclick=async e=>{
  if(warnings[action]&&!confirm(warnings[action]))return
  syncWorking=true;$('syncFeedback').textContent='处理中…';b.disabled=true
  try{
+ if(action==='refreshBackups'){
+  const plan=await remoteAPI({Action:'previewBackups',Base:x.Base})
+  if(!plan.preview){$('syncFeedback').textContent='已登记节点的备用端口已同步';return}
+  if(!confirm('仅同步已登记节点的备用控制端口，保留现有成员和主端口。副本将在连接主节点后同步。\n\n'+plan.preview)){$('syncFeedback').textContent='已取消，未修改';return}
+  x.Code=plan.code
+ }
  if(action==='refreshNodes'){
   const plan=await remoteAPI({Action:'previewNodes',Base:x.Base})
-  if(!confirm('将按已同步的配置更新名单。只读副本可读取共享配置和设备名单，并参与节点间检测。移除副本不会删除已保存的副本数据。\n\n'+plan.preview))return
+  if(!confirm('将按已同步的配置更新名单。只读副本可读取共享配置和设备名单，并参与节点间检测。移除副本不会删除已保存的副本数据。\n\n'+plan.preview)){$('syncFeedback').textContent='已取消，未修改';return}
   x.Code=plan.code
  }
  const resp=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(x)})
@@ -963,7 +969,7 @@ $('devices').onclick=async e=>{
  const result=await resp.json()
  if(result?.qr){hideInvitation();$('inviteBox').hidden=false;$('inviteQR').src='data:image/png;base64,'+result.qr;$('inviteText').value=result.code;inviteTimer=setTimeout(hideInvitation,300000)}
  if(action==='join')$('pairToken').value=''
- $('syncFeedback').textContent=''
+ $('syncFeedback').textContent=action==='refreshBackups'?'已更新配置中心的备用端口，副本将在连接后同步':''
  }catch(err){$('syncFeedback').textContent=err.message}
  finally{b.disabled=false;syncWorking=false;syncInfo=null;const r=await fetch('/api/sync');if(r.ok)drawDevices(await r.json())}
 }

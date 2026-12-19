@@ -107,6 +107,82 @@ func TestDeviceSync(t *testing.T) {
 			t.Fatal("explicit removal failed")
 		}
 	})
+	t.Run("BackupOnlyRefresh", func(t *testing.T) {
+		primary, hub := server()
+		second, copyHub := server()
+		extra, _ := server()
+		second.Host = "192.0.2.11"
+		extra.Host = "192.0.2.12"
+		second.ControlBackup = 31001
+		old := []syncNode{primary, second}
+		c := profile{Config: sharedConfig(cfg), Pins: map[string][]byte{}}
+		for _, n := range []syncNode{extra, second, primary} {
+			c.Pins[n.Host] = n.Cert
+			c.Config.Relays = append(c.Config.Relays, relay{Host: n.Host, Control: n.Control, Ports: []int{12000, 12010}})
+		}
+		c.Config.Relays[2].ControlBackup = 31002
+		setup := syncReq{Op: "setup", Nodes: old, Profile: &c}
+		res := call(primary, adminKey, setup)
+		if !res.SupportsBackupRefresh {
+			t.Fatal("missing capability")
+		}
+		mirror := second
+		mirror.Host = "127.0.0.1"
+		call(mirror, adminKey, setup)
+		next, code, err := backupPlan(c, old)
+		must(err)
+		if len(next) != 2 || next[0].ControlBackup != 31002 || next[1].ControlBackup != 0 || old[0].ControlBackup != 0 || old[1].ControlBackup != 31001 {
+			t.Fatal("unexpected plan")
+		}
+		for _, q := range []syncReq{
+			{Op: "refreshBackups", Base: 2, Code: code},
+			{Op: "refreshBackups", Base: 1, Code: "stale"},
+			{Op: "refreshBackups", Base: 1, Code: code, Nodes: []syncNode{extra}},
+		} {
+			if _, err := exchange(ctx, primary, adminKey, q); err == nil {
+				t.Fatal("accepted invalid plan")
+			}
+		}
+		q := syncReq{Op: "refreshBackups", Base: 1, Code: code}
+		if _, err := exchange(ctx, mirror, adminKey, q); err == nil {
+			t.Fatal("replica accepted change")
+		}
+		res = call(primary, adminKey, q)
+		if !sameNodes(res.Nodes, next) || res.Current.Version != 1 {
+			t.Fatal("registry or version mismatch")
+		}
+		if _, err = exchange(ctx, primary, adminKey, q); err == nil {
+			t.Fatal("accepted stale confirmation")
+		}
+		hub.Lock()
+		leaked := hub.allowed(extra.Cert, "mirror")
+		hub.Unlock()
+		if leaked {
+			t.Fatal("unregistered relay gained mirror access")
+		}
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			copyHub.Lock()
+			synced := sameNodes(copyHub.data.Nodes, next)
+			copyHub.Unlock()
+			if synced {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("mirror did not receive backup ports")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		c.Pins[second.Host] = extra.Cert
+		if _, _, err = backupPlan(c, old); err == nil {
+			t.Fatal("changed replica certificate")
+		}
+		c.Pins[second.Host] = second.Cert
+		c.Config.Relays[1].Control++
+		if _, _, err = backupPlan(c, old); err == nil {
+			t.Fatal("changed primary port")
+		}
+	})
 	t.Run("RefreshRegistry", func(t *testing.T) {
 		c := profile{Config: config{Relays: []relay{
 			{Host: "192.0.2.4", Control: replica.Control},
@@ -593,7 +669,7 @@ func TestSyncOfflineConflict(t *testing.T) {
 func TestLegacyWriterProtection(t *testing.T) {
 	cfg := config{Relays: []relay{{Control: 32000, ControlBackup: 31999}}, Routes: []route{{Name: "example"}}}
 	d := registry{Nodes: []syncNode{{ControlBackup: 31999}}, History: []revision{{Profile: profile{Config: cfg}}}}
-	for _, op := range []string{"push", "pair", "setup", "refreshNodes"} {
+	for _, op := range []string{"push", "pair", "setup", "refreshNodes", "refreshBackups"} {
 		q := syncReq{Op: op, Profile: &profile{}}
 		if d.checkWriterSchema(q) == nil {
 			t.Fatal("missing version", op)

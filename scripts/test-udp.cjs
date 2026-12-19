@@ -67,6 +67,40 @@ async function main(){
    return [r.status,await r.text()]
   },host)
   assert.equal(setup[0],200,setup[1])
+  await p.click('nav button[data-view="devices"]')
+  const syncBackups=p.locator('#syncOps [data-sync="refreshBackups"]')
+  await syncBackups.click()
+  await p.waitForFunction(()=>document.querySelector('#syncFeedback').textContent.includes('备用端口已同步'))
+  if(!backupTest){
+   const next=await port()
+   for(const value of [next,0]){
+    const version=await p.evaluate(async value=>{
+     const state=await (await fetch('/api/state')).json()
+     const sync=await (await fetch('/api/sync')).json()
+     state.config.relays[0].controlBackup=value
+     const r=await fetch('/api/config',{method:'POST',headers:{'X-Config-Version':state.versionTag,'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify(state.config)})
+     if(!r.ok)throw Error(await r.text())
+     return sync.Version
+    },value)
+    await p.waitForFunction(v=>syncInfo?.Version>v,version)
+    if(value){
+     p.once('dialog',d=>d.dismiss())
+     await syncBackups.click()
+     await p.waitForFunction(()=>document.querySelector('#syncFeedback').textContent.includes('已取消'))
+     assert(!JSON.parse(fs.readFileSync(path.join(dir,'sync-local.json'))).Nodes[0].ControlBackup)
+    }
+    let message=''
+    p.once('dialog',async d=>{message=d.message();await d.accept()})
+    const applied=p.waitForResponse(r=>r.url().endsWith('/api/sync')&&r.request().postDataJSON()?.Action==='refreshBackups')
+    await syncBackups.click()
+    assert((await applied).ok())
+    assert(message.includes(value?'未设置 → '+next:next+' → 未设置'))
+    const nodes=JSON.parse(fs.readFileSync(path.join(dir,'sync-local.json'))).Nodes
+    assert.equal(nodes.length,1)
+    assert.equal(nodes[0].ControlBackup||0,value)
+    await p.waitForFunction(()=>!syncWorking)
+   }
+  }
   await p.click('nav button[data-view="utilities"]')
   await p.click('#lanOpen')
   await p.waitForFunction(()=>document.querySelector('#lanKey').value.length===44)

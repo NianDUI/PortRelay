@@ -32,7 +32,7 @@ type syncView struct {
 	RemoteLevel, RemoteResult                          string
 	RemotePending                                      *remoteRequest
 	OS, AppVersion, CoreVersion, SystemName            string
-	SupportsDeviceNames                                bool
+	SupportsDeviceNames, SupportsBackupRefresh         bool
 	Enabled, Owner, Writer, Pending, Conflict, Offline bool
 	ID, Name, Hub, Message                             string
 	Version, Remote                                    int
@@ -272,7 +272,7 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 	if conflict {
 		msg = "本地和共享配置存在差异，请选择保留的版本"
 	}
-	a.view = syncView{Enabled: true, Owner: reply.Owner, Writer: reply.Writer, Conflict: conflict, ID: a.view.ID, Name: a.local.Name, Hub: a.local.Nodes[0].Host, Version: a.local.Version, Remote: v.Version, Message: msg, Last: time.Now().Unix(), Offline: replica, Devices: reply.Devices, History: reply.History, LastSeen: reply.LastSeen}
+	a.view = syncView{SupportsBackupRefresh: reply.SupportsBackupRefresh, Enabled: true, Owner: reply.Owner, Writer: reply.Writer, Conflict: conflict, ID: a.view.ID, Name: a.local.Name, Hub: a.local.Nodes[0].Host, Version: a.local.Version, Remote: v.Version, Message: msg, Last: time.Now().Unix(), Offline: replica, Devices: reply.Devices, History: reply.History, LastSeen: reply.LastSeen}
 	if conflict {
 		a.view.Preview = &v.Profile.Config
 	}
@@ -447,7 +447,7 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	case "lanPolicy", "lanEnroll", "lanGrant", "lanDeny":
 		q.Rule = x.Rule
 		return a.lanPolicyCommand(ctx, q)
-	case "previewNodes", "refreshNodes":
+	case "previewNodes", "refreshNodes", "previewBackups", "refreshBackups":
 		return a.refreshNodes(ctx, x)
 	case "lanAllocate", "lanRelease", "lanPublish", "lanWithdraw", "lanDiscover":
 		return a.lanDiscovery(ctx, q)
