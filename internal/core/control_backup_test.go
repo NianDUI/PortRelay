@@ -199,3 +199,26 @@ func TestPeerControlFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerHandshakeReordersOnlyFailedLinks(t *testing.T) {
+	failed := failedLinks{}
+	paths := []meshExit{{addr: "a", host: "a1"}, {addr: "b", host: "b1"}, {addr: "a", host: "a2"}, {addr: "c", host: "c1"}, {addr: "b", host: "b2"}}
+	check := func(want string) {
+		t.Helper()
+		var got string
+		for _, p := range paths {
+			got += p.host
+		}
+		if got != want {
+			t.Fatalf("path order %s, want %s", got, want)
+		}
+	}
+	failed.reorder("a", errors.New("downstream unavailable"), paths)
+	check("a1b1a2c1b2")
+	failed.reorder("a", &peerHandshakeError{err: context.DeadlineExceeded}, paths)
+	check("b1c1b2a1a2")
+	failed.reorder("b", &peerHandshakeError{port: 32500, err: context.DeadlineExceeded}, paths)
+	check("c1b1b2a1a2")
+	failed.reorder("c", &peerHandshakeError{err: context.DeadlineExceeded}, paths)
+	check("c1b1b2a1a2")
+}

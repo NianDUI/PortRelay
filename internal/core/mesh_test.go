@@ -224,9 +224,9 @@ func TestMeshFallback(t *testing.T) {
 				}
 			}
 		}
-		t.Run("BrokenMiddleHop", func(t *testing.T) {
-			// The three-hop path loses its last link. The four-hop path reaches
-			// the same echo service in a different order without that link.
+		testBrokenLink := func(t *testing.T, from int) {
+			// Break either the first or the second link in A-B-C. The
+			// signed A-C-D-B alternative must still reach the echo service.
 			broken := listen()
 			defer broken.Close()
 			go func() {
@@ -238,16 +238,22 @@ func TestMeshFallback(t *testing.T) {
 					c.Close()
 				}
 			}()
-			hub := graphs[1].hub
+			hub := graphs[from].hub
 			hub.Lock()
 			hub.data.Nodes = append([]syncNode(nil), nodes...)
-			hub.data.Nodes[2].Control = broken.Addr().(*net.TCPAddr).Port
+			brokenPort := broken.Addr().(*net.TCPAddr).Port
+			hub.data.Nodes[from+1].Control = brokenPort
 			hub.Unlock()
 			defer func() { hub.Lock(); hub.data.Nodes = nodes; hub.Unlock() }()
 			first.mu.Lock()
 			clear(first.paths)
 			first.mu.Unlock()
 			x := meshRequest{Route: "echo", Until: time.Now().Unix() + 60, Signer: q.Signer}
+			if from == 0 {
+				// A-B fails before a request is sent. A-B-C should then be
+				// deferred, not tried a second time before A-C-D-B.
+				x.Exits = []candidate{{Host: nodes[1].Host, Port: brokenPort, Cert: nodes[1].Cert, Token: ed25519.Sign(key, grant(nodes[0].Cert, nodes[1].Cert, x))}}
+			}
 			for _, order := range [][]int{{0, 1, 2}, {0, 2, 3, 1}} {
 				var path meshChain
 				rand.Read(path.Nonce[:])
@@ -272,8 +278,12 @@ func TestMeshFallback(t *testing.T) {
 			if err != nil || reply.Error != "" || len(reply.Paths) != 3 {
 				t.Fatalf("fallback: %v %+v", err, reply)
 			}
-			three, four := reply.Paths[1], reply.Paths[2]
-			if reply.Paths[0].Error == "" || three.Via != "127.0.0.1 → 127.0.0.1" || three.Error == "" || four.Via != three.Via+chainSep+"127.0.0.1" || four.Error != "" || four.PeerPort == 0 || reply.Via != four.Via {
+			failed, four := reply.Paths[1], reply.Paths[2]
+			wantFailed := "127.0.0.1"
+			if from == 1 {
+				wantFailed += chainSep + "127.0.0.1"
+			}
+			if reply.Paths[0].Error == "" || failed.Via != wantFailed || failed.Error == "" || four.Via != "127.0.0.1 → 127.0.0.1 → 127.0.0.1" || four.Error != "" || four.PeerPort == 0 || reply.Via != four.Via {
 				t.Fatalf("unexpected route: %+v", reply)
 			}
 			payload := bytes.Repeat([]byte("fallback"), 2048)
@@ -284,7 +294,9 @@ func TestMeshFallback(t *testing.T) {
 			if _, err = io.ReadFull(c, got); err != nil || !bytes.Equal(got, payload) {
 				t.Fatalf("four-hop echo: %v", err)
 			}
-		})
+		}
+		t.Run("BrokenMiddleHop", func(t *testing.T) { testBrokenLink(t, 1) })
+		t.Run("BrokenFirstHop", func(t *testing.T) { testBrokenLink(t, 0) })
 	})
 	t.Run("StalledPeerLease", func(t *testing.T) {
 		// This cached endpoint accepts TCP but never completes the TLS handshake.

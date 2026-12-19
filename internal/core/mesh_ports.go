@@ -137,6 +137,21 @@ func (p *peerPorts) remember(addr string, v peerPort) {
 	p.outbound[addr] = v
 }
 
+// Only a local handshake failure proves the next hop itself could not
+// be reached. A downstream target error must not penalize that hop.
+type peerHandshakeError struct {
+	port int
+	err  error
+}
+
+func (e *peerHandshakeError) Error() string {
+	if e.port == 0 {
+		return "节点互联失败（控制端口）: " + e.err.Error()
+	}
+	return fmt.Sprintf("节点互联失败（数据端口 %d）: %v", e.port, e.err)
+}
+func (e *peerHandshakeError) Unwrap() error { return e.err }
+
 func openPeer(ctx context.Context, e meshExit, port int, cached bool) (net.Conn, error) {
 	addr := e.addr
 	if port != 0 {
@@ -170,7 +185,7 @@ func openPeer(ctx context.Context, e meshExit, port int, cached bool) (net.Conn,
 		return conn, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("节点互联失败: %w", err)
+		return nil, &peerHandshakeError{port, err}
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)

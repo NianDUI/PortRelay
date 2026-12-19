@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -538,6 +539,22 @@ func (m *mesh) candidates(q meshRequest) []meshExit {
 	return list
 }
 
+// Within one request, try a different first link before spending the
+// remaining budget on another signed path via a failed peer. Preserve
+// relative order, including the original route when no alternative exists.
+type failedLinks map[string]bool
+
+func (failed failedLinks) reorder(addr string, err error, remaining []meshExit) {
+	var handshake *peerHandshakeError
+	if addr == "" || !errors.As(err, &handshake) {
+		return
+	}
+	failed[addr] = true
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return !failed[remaining[i].addr] && failed[remaining[j].addr]
+	})
+}
+
 func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	var q meshRequest
 	if readFrame(conn, &q) != nil || q.UDP {
@@ -580,7 +597,8 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var reply meshReply
-	for _, e := range list {
+	failed := failedLinks{}
+	for i, e := range list {
 		if ctx.Err() != nil {
 			break
 		}
@@ -596,6 +614,7 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 		stat := m.observe(q.Route, e.host, time.Since(start), err, 0, measure)
 		reply.Paths = append(reply.Paths, stat)
 		if err != nil {
+			failed.reorder(e.addr, err, list[i+1:])
 			continue
 		}
 		defer remote.Close()
