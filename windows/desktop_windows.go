@@ -65,7 +65,7 @@ func Run(address func(string) (string, error), superviseContext func(context.Con
 		return true
 	}
 	if mode == "--window" {
-		runWindow(dir, ctl.URL())
+		runWindow(dir, ctl.URL(), webviewloader.GetInstalledVersion)
 		return true
 	}
 	event, err := windows.CreateEvent(nil, 0, 0, wide(`Local\PortRelay.Desktop.Activate`))
@@ -205,8 +205,8 @@ func (w *desktopWindow) stop() {
 		w.pipe.Close()
 	}
 }
-func runWindow(dir, url string) {
-	if v, e := webviewloader.GetInstalledVersion(); e != nil || v == "" {
+func runWindow(dir, url string, installedVersion func() (string, error)) {
+	if v, e := installedVersion(); e != nil || v == "" {
 		openShell(url)
 		return
 	}

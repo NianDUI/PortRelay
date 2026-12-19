@@ -40,6 +40,16 @@ jobs:
         run: ./scripts/test-native-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip"
       - name: Tray, login mode and WebView2 lifecycle
         run: ./scripts/test-windows.ps1 -Package "$env:RUNNER_TEMP/PortRelay.zip" -CheckWindow
+      - name: Default browser when WebView2 is unavailable
+        if: runner.environment == 'github-hosted'
+        env:
+          PORTRELAY_BROWSER_TEST: isolated
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'browser-fallback.log'
+          go test -tags desktop -count=1 -timeout 60s -v -run '^TestMissingWebViewBrowser$' ./windows | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -or !(Select-String -LiteralPath $log -Pattern '^--- PASS: TestMissingWebViewBrowser ' -Quiet)) {
+            throw 'Browser fallback was not verified'
+          }
       - name: Build standalone LAN helper
         run: ./scripts/build-lan-windows.ps1 -Preview
       - name: Isolated Wintun TCP and UDP

@@ -33,10 +33,48 @@ function Get-RelayWindow {
         $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq 'PortRelay'
     }
 }
-function Test-RelayWindow {
-    $launch = Start-Process -FilePath $exe -ArgumentList '--desktop' -WorkingDirectory $work -PassThru
+function Invoke-RelayTrayClick {
+    # Match the pinned systray module's notification window and our test PID.
+    # No global mouse input and no interaction with other notification icons.
+    if (-not ('PortRelayTrayTest' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PortRelayTrayTest {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string klass, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static void Click(uint expected) {
+        IntPtr window = IntPtr.Zero;
+        while ((window = FindWindowEx(IntPtr.Zero, window, "SystrayClass", null)) != IntPtr.Zero) {
+            uint pid;
+            GetWindowThreadProcessId(window, out pid);
+            if (pid != expected) continue;
+            // WM_USER + 1, icon ID 100, WM_LBUTTONUP
+            if (!PostMessage(window, 0x401, (IntPtr)100, (IntPtr)0x202))
+                throw new Exception("Could not post tray notification");
+            return;
+        }
+        throw new Exception("PortRelay tray window missing");
+    }
+}
+'@
+    }
+    if ($tray.HasExited) { throw 'Tray exited before click' }
+    [PortRelayTrayTest]::Click($tray.Id)
+}
+function Test-RelayWindow([switch]$TrayClick) {
+    $launch = $null
     try {
-        if (-not $launch.WaitForExit(5000)) { throw 'Activation did not reach the tray.' }
+        if ($TrayClick) {
+            Invoke-RelayTrayClick
+        } else {
+            $launch = Start-Process -FilePath $exe -ArgumentList '--desktop' -WorkingDirectory $work -PassThru
+            if (-not $launch.WaitForExit(5000)) { throw 'Activation did not reach the tray.' }
+        }
         for ($i = 0; $i -lt 100; $i++) {
             $window = @(Get-RelayWindow)
             if ($window.Count -gt 1) { throw 'Multiple app windows' }
@@ -53,7 +91,7 @@ function Test-RelayWindow {
         }
         throw 'Native PortRelay window and WebView2 profile not detected.'
     } finally {
-        if (-not $launch.HasExited) { $launch.Kill() }
+        if ($null -ne $launch -and -not $launch.HasExited) { $launch.Kill() }
     }
 }
 try {
@@ -96,7 +134,8 @@ try {
     Invoke-RelayControl 'disconnect' '{}'
     if (-not (Get-RelayStatus).forwarding) { throw 'Disconnect disabled forwarding.' }
     if ($CheckWindow) {
-        Test-RelayWindow
+        Test-RelayWindow -TrayClick
+        Write-Host 'PASS: tray left-click notification opened the native window.'
         Test-RelayWindow
         Write-Host 'PASS: WebView2 window opens, closes and reopens with the same core.'
     }
