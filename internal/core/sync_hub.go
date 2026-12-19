@@ -110,14 +110,13 @@ type syncResp struct {
 	LastSeen               map[string]int64
 }
 type syncHub struct {
-	lanPresence  map[lanPair]*quic.Conn
-	lanWait      map[lanPair]*lanWait
-	lanConnected map[lanPair]bool
-	health       peerTable
-	remote       map[string]*remoteSlot
-	cards        map[string]lanCard
-	reports      map[string]deviceReport
-	builds       map[string]string
+	lanPresence map[lanPair]*quic.Conn
+	lanWait     map[lanPair]*lanWait
+	health      peerTable
+	remote      map[string]*remoteSlot
+	cards       map[string]lanCard
+	reports     map[string]deviceReport
+	builds      map[string]string
 	sync.Mutex
 	path         string
 	owner, self  []byte

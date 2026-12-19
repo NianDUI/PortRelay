@@ -12,8 +12,8 @@ import (
 // an outbound dial. A peer must request the exact inverse pair independently.
 type lanPair struct{ local, peer string }
 type lanWait struct {
-	done   chan struct{}
-	paired chan *tls.Conn
+	done, paired, replaced chan struct{}
+	remote                 *tls.Conn // guarded by the hub lock until paired
 }
 
 func (h *syncHub) canPair(pair lanPair) bool {
@@ -37,52 +37,68 @@ func (h *syncHub) serveLANRelay(c *tls.Conn, raw []byte, id string) {
 	p := lanPair{fingerprint(raw), id}
 	inverse := lanPair{id, p.local}
 	h.Lock()
-	if !certValid(raw, false) || !h.canPair(p) || h.lanWait[p] != nil || h.lanConnected[p] {
+	if !certValid(raw, false) || !h.canPair(p) {
 		h.Unlock()
-		syncWrite(c, syncResp{Error: "虚拟网络通道未授权或已连接"})
+		syncWrite(c, syncResp{Error: "虚拟网络通道未授权"})
 		return
 	}
 	if h.lanWait == nil {
 		h.lanWait = map[lanPair]*lanWait{}
-		h.lanConnected = map[lanPair]bool{}
+	}
+	// A network change can strand the old TCP session without FIN/RST.
+	// Only a newly authenticated endpoint of this exact pair can retire it.
+	// Both directions of an active pair point at the same owner.
+	if old := h.lanWait[p]; old != nil {
+		delete(h.lanWait, p)
+		if h.lanWait[inverse] == old {
+			delete(h.lanWait, inverse)
+		}
+		close(old.replaced)
 	}
 	if other := h.lanWait[inverse]; other != nil {
-		delete(h.lanWait, inverse)
-		h.lanConnected[p], h.lanConnected[inverse] = true, true
-		other.paired <- c
+		h.lanWait[p] = other
+		other.remote = c
+		close(other.paired)
 		h.Unlock()
-		// The waiting side owns both streams until shutdown.
 		<-other.done
 		return
 	}
-	wait := &lanWait{done: make(chan struct{}), paired: make(chan *tls.Conn, 1)}
+	wait := &lanWait{done: make(chan struct{}), paired: make(chan struct{}), replaced: make(chan struct{})}
 	h.lanWait[p] = wait
 	h.Unlock()
-	var remote *tls.Conn
 	select {
-	case remote = <-wait.paired:
+	case <-wait.paired:
+	case <-wait.replaced:
 	case <-time.After(20 * time.Second):
 	case <-drain:
 	}
+	// Pairing can race timeout or replacement. Once the inverse has
+	// handed over a stream, always take ownership and unblock its handler.
+	h.Lock()
+	remote := wait.remote
+	if remote == nil && h.lanWait[p] == wait {
+		delete(h.lanWait, p)
+	}
+	h.Unlock()
 	if remote == nil {
-		h.Lock()
-		if h.lanWait[p] == wait {
-			delete(h.lanWait, p)
-			h.Unlock()
-			return
-		}
-		h.Unlock()
-		remote = <-wait.paired
+		return
 	}
 	defer func() {
 		c.Close()
 		remote.Close()
 		h.Lock()
-		delete(h.lanConnected, p)
-		delete(h.lanConnected, inverse)
+		if h.lanWait[p] == wait {
+			delete(h.lanWait, p)
+			delete(h.lanWait, inverse)
+		}
 		h.Unlock()
 		close(wait.done)
 	}()
+	select {
+	case <-wait.replaced:
+		return
+	default:
+	}
 	if syncWrite(c, syncResp{Linked: true}) != nil || syncWrite(remote, syncResp{Linked: true}) != nil {
 		return
 	}
@@ -118,6 +134,8 @@ func (h *syncHub) serveLANRelay(c *tls.Conn, raw []byte, id string) {
 			return
 		}
 		select {
+		case <-wait.replaced:
+			return
 		case <-done:
 			return
 		case <-drain:

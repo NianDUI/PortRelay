@@ -6,10 +6,11 @@ import (
 	"io"
 	"net"
 	"path/filepath"
-	"portrelay/internal/lan"
-	"portrelay/internal/testutil"
 	"testing"
 	"time"
+
+	"portrelay/internal/lan"
+	"portrelay/internal/testutil"
 )
 
 func TestLANAssistedTransport(t *testing.T) {
@@ -49,21 +50,89 @@ func TestLANAssistedTransport(t *testing.T) {
 	h.data.LANRules = append(h.data.LANRules, udpRule)
 	pa, pb := h.policyFor(aid, false), h.policyFor(bid, false)
 	h.Unlock()
-	go func() {
+	// The primary control path can disappear without delivering FIN or
+	// RST to the hub. Keep its hub-side pipes alive until test cleanup.
+	type segment struct{ client, upstream net.Conn }
+	segments := make(chan segment, 2)
+	takeSegment := func() segment {
+		t.Helper()
+		select {
+		case seg := <-segments:
+			return seg
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing primary relay connection")
+			return segment{}
+		}
+	}
+	serve := func(listener net.Listener, primary bool) {
 		for {
-			c, e := server.Accept()
+			c, e := listener.Accept()
 			if e != nil {
 				return
 			}
+			if primary {
+				wire, hub := net.Pipe()
+				go io.Copy(wire, c)
+				go io.Copy(c, wire)
+				cleanup := segment{c, wire}
+				context.AfterFunc(ctx, func() { cleanup.client.Close(); cleanup.upstream.Close() })
+				select {
+				case segments <- cleanup:
+				case <-ctx.Done():
+					hub.Close()
+					return
+				}
+				c = hub
+			}
 			go serveLeaseGraph(c, config{}, srv, nil, mesh)
 		}
-	}()
-	if _, err := exchange(ctx, node, ca, syncReq{Op: "lanLink", ID: aid}); err == nil {
+	}
+	// Exercise denial and duplicate waiting sessions without the outage proxy.
+	validation := tcpTestListener(t)
+	go serve(validation, false)
+	verifyNode := node
+	verifyNode.Control = validation.Addr().(*net.TCPAddr).Port
+	if _, err := exchange(ctx, verifyNode, ca, syncReq{Op: "lanLink", ID: aid}); err == nil {
 		t.Fatal("self relay accepted")
 	}
-	if _, err := exchange(ctx, node, cb, syncReq{Op: "lanLink", ID: "unknown"}); err == nil {
+	if _, err := exchange(ctx, verifyNode, cb, syncReq{Op: "lanLink", ID: "unknown"}); err == nil {
 		t.Fatal("unregistered target accepted")
 	}
+	pending, err := openSync(ctx, verifyNode, ca)
+	must(err)
+	defer pending.Close()
+	must(syncWrite(pending, syncReq{Op: "lanLink", ID: bid}))
+	pair := lanPair{aid, bid}
+	var waiting *lanWait
+	for end := time.Now().Add(2 * time.Second); waiting == nil; {
+		h.Lock()
+		waiting = h.lanWait[pair]
+		h.Unlock()
+		if waiting != nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("missing pending session")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A request lacking current service authorization must not evict
+	// a pending session, even if its client certificate is still valid.
+	h.Lock()
+	rules := h.data.LANRules
+	h.data.LANRules = nil
+	h.Unlock()
+	_, err = exchange(ctx, verifyNode, ca, syncReq{Op: "lanLink", ID: bid})
+	h.Lock()
+	intact := h.lanWait[pair] == waiting
+	h.data.LANRules = rules
+	h.Unlock()
+	if err == nil || !intact {
+		t.Fatal("denied request replaced pending session")
+	}
+	go serve(server, true)
+	backup, backupUDP := testutil.TCPUDP(t)
+	node.ControlBackup = backup.Addr().(*net.TCPAddr).Port
 	backend, udpBackend := testutil.TCPUDP(t)
 	go func() {
 		var b [1500]byte
@@ -104,6 +173,15 @@ func TestLANAssistedTransport(t *testing.T) {
 		return m
 	}
 	s := start(a, x, y, lan.Public(kb), pa, backend.Addr().(*net.TCPAddr).Port, true)
+	select {
+	case <-waiting.replaced:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending session not replaced")
+	}
+	must(pending.SetReadDeadline(time.Now().Add(2 * time.Second)))
+	if _, err := pending.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("superseded stream did not close: %v", err)
+	}
 	c := start(b, y, x, lan.Public(ka), pb, front.Addr().(*net.TCPAddr).Port, false)
 	wait := func(label string, pred func(*lanLink) bool) {
 		t.Helper()
@@ -192,13 +270,63 @@ func TestLANAssistedTransport(t *testing.T) {
 		t.Fatal("reused closed transport")
 	}
 	checkDirect("direct-again")
+	// Drop both direct sockets, discovery and both client-to-hub
+	// connections. Preserve the stale half-open streams at the hub.
+	h.Lock()
+	stale := h.lanWait[pair]
+	h.Unlock()
+	if stale == nil {
+		t.Fatal("no original pair")
+	}
+	must(server.Close())
+	must(q.Close())
+	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
+		if d := link.direct.Load(); d != nil {
+			d.transport.Close()
+		}
+		seg := takeSegment()
+		defer seg.upstream.Close()
+		must(seg.client.Close())
+	}
+	wait("both paths disconnected", func(l *lanLink) bool { return !l.relayed.Load() && l.direct.Load() == nil })
+	h.Lock()
+	stranded := h.lanWait[pair] == stale
+	h.Unlock()
+	if !stranded {
+		t.Fatal("hub unexpectedly received connection shutdown")
+	}
+	go serve(backup, false)
+	wait("reconnect via backup with stale sessions", func(l *lanLink) bool { return l.relayed.Load() })
+	select {
+	case <-stale.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("old relay handler did not exit")
+	}
+	h.Lock()
+	fresh := h.lanWait[pair]
+	paired := fresh != nil && fresh != stale && h.lanWait[lanPair{bid, aid}] == fresh
+	h.Unlock()
+	if !paired {
+		t.Fatal("old handler removed the replacement")
+	}
+	beforeA, beforeB := s.lan.links[y].relayBytes.Load(), c.lan.links[x].relayBytes.Load()
+	echo("repaired-relay")
+	if s.lan.links[y].relayBytes.Load() <= beforeA || c.lan.links[x].relayBytes.Load() <= beforeB {
+		t.Fatal("missing bidirectional relay traffic")
+	}
+	must(backupUDP.Close())
+	recovered, err := startQUIC(ctx, backup.Addr().String(), config{}, srv, mesh)
+	must(err)
+	defer recovered.Close()
+	wait("discovery on backup", func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
+	checkDirect("direct-after-total-loss")
 	// Now stop both transports and discovery.
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
 		if d := link.direct.Load(); d != nil {
 			d.transport.Close()
 		}
 	}
-	q.Close()
+	recovered.Close()
 	wait("fallback", func(l *lanLink) bool { return l.direct.Load() == nil && l.relayed.Load() })
 	echo("same-connection")
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
@@ -206,7 +334,7 @@ func TestLANAssistedTransport(t *testing.T) {
 			t.Fatal("no payload sent via relay")
 		}
 	}
-	_, err := exchange(ctx, node, ca, syncReq{Op: "lanDeny", Rule: rule})
+	_, err = exchange(ctx, node, ca, syncReq{Op: "lanDeny", Rule: rule})
 	must(err)
 	if !c.lan.links[x].relayed.Load() {
 		t.Fatal("relay for UDP should still be available")
