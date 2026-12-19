@@ -64,10 +64,12 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
  assert((await p.locator('#meshPaths').innerText()).includes('1 / 1 可达'))
  await p.evaluate(()=>{
   const list=state.mesh.paths[$('meshRoute').value]['192.0.2.2'],now=Date.now()/1000
-  list.push({via:'192.0.2.3',at:now,ms:32,speedIncomplete:true,mbps:5,speedAt:now-20})
+  list.push({via:'192.0.2.3',at:now,ms:32,speedIncomplete:true,speedFailure:{reason:"读取超时",bytes:32768,expected:524288,ms:5321},mbps:5,speedAt:now-20})
   drawMesh(state)
  })
  assert((await p.locator('#meshPaths').innerText()).includes('上次 5.00 Mbps'))
+ await p.locator('.netRow').filter({hasText:'192.0.2.3'}).first().click()
+ assert((await p.locator('#meshPaths').innerText()).includes('最近测速读取超时 · 32 / 512 KiB · 5321 ms'))
  await p.evaluate(()=>{
   state.mesh.paths[$('meshRoute').value]['192.0.2.2'][1].speedAt-=3600
   drawMesh(state)

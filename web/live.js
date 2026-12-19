@@ -717,12 +717,14 @@ function meshDetail(p,s,r){
   return chip(name+' '+(!sample?'未观测':!recent?'已过期':sample.ok?(name==='UDP'?'已回包':'可用'):'失败'),recent?(sample.ok?'good':'bad'):'')
  }).join('')
  const segmentInfo=selectedSegments(s.mesh,r,p).map(v=>v.label+' '+lossText(v.edge,0)+(v.edge.stale?'（已过期）':'')).join('　')
+ const f=x.speedIncomplete&&x.speedFailure
+ const speedNote=f?'最近测速'+f.reason+' · '+Math.floor(f.bytes/1024)+' / '+Math.ceil(f.expected/1024)+' KiB · '+f.ms+' ms':''
  const failure=x.at?'平滑失败率 '+Math.round(100*(x.failure||0))+'%'+(x.jitter?' · 延迟波动 '+meshMS(x.jitter):''):p.count?'实际连接已建立':'暂无检测记录'
  return '<div class="netDetails">'+hop('本机',r.listen,'管理通道 '+(check?.error?'异常':meshMS(check?.ms)))+
  hop('入口'+(p.protocols?.length?' · '+p.protocols.join('、'):''),p.host,(s.mesh.capabilities[p.host]||'外部 TCP')+(p.via?' · 节点间 '+meshMS(x.linkMS):''))+
  meshNodes(p).slice(1).map((h,i,a)=>hop(i===a.length-1?'出口 · TCP/TLS':'中继 · TCP/TLS',h+(!i&&x.peerPort?' · '+x.peerPort:''),i===a.length-1?'路径 '+pathBandwidth(p,'带宽未知'):'第 '+(i+2)+' 跳')).join('')+
  hop('目标',dst,'末段 '+meshMS(x.targetMS))+'</div><div class="netFoot">'+
- (segmentInfo?'<span>'+esc('UDP 往返丢包 · '+segmentInfo)+'</span>':'')+health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
+ (speedNote?'<span>'+esc(speedNote)+'</span>':'')+(segmentInfo?'<span>'+esc('UDP 往返丢包 · '+segmentInfo)+'</span>':'')+health+chip(p.count&&!p.bad?'使用中':p.status,p.ok?'good':p.bad?'bad':'')+'<span>'+esc(failure)+'</span><span>'+esc(x.success?'最近成功 '+clock(x.success*1000):p.count?'':'暂无成功记录')+'</span>'+
  (p.count?chip(p.count+' 个连接','good'):'')+'</div>'+meshObservations(p)+(p.error?'<p class="netProblem">'+esc(p.error)+'</p>':'')
 }
 function drawPeerHealth(data){

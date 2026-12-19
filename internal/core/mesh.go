@@ -28,6 +28,10 @@ const meshALPN = "portrelay-mesh/1"
 const exitALPN = "portrelay-exit/1"
 const meshProbeBytes = 512 << 10
 
+// A manual probe used to spend up to 4s dialing and another 4s reading.
+// Share the same upper bound so fast handshakes leave more time for data.
+const meshProbeBudget = 8 * time.Second
+
 const maxExits = 3
 
 type candidate struct {
@@ -120,27 +124,35 @@ type meshRequest struct {
 	Probe    bool        `json:"probe,omitempty"`
 	Light    bool        `json:"light,omitempty"`
 }
+type probeFailure struct {
+	Bytes    int64  `json:"bytes"`
+	Expected int64  `json:"expected"`
+	MS       int64  `json:"ms"`
+	Reason   string `json:"reason"`
+}
+
 type pathStat struct {
 	packed          bool
-	Loss            *peerLoss `json:"loss,omitempty"`
-	LastUsed        int64     `json:"-"`
-	Jitter          float64   `json:"jitter,omitempty"`
-	Source          string    `json:"source,omitempty"`
-	PeerPort        int       `json:"peerPort,omitempty"`
-	LinkMS          float64   `json:"linkMS,omitempty"`
-	TargetMS        float64   `json:"targetMS,omitempty"`
-	Success         int64     `json:"success,omitempty"`
-	Goodput         float64   `json:"goodput,omitempty"`
-	GoodAt          int64     `json:"goodAt,omitempty"`
-	Via             string    `json:"via"`
-	MS              float64   `json:"ms"`
-	Failure         float64   `json:"failure"`
-	At              int64     `json:"at"`
-	Error           string    `json:"error,omitempty"`
-	Mbps            float64   `json:"mbps,omitempty"`
-	SpeedAt         int64     `json:"speedAt,omitempty"`
-	SpeedIncomplete bool      `json:"speedIncomplete,omitempty"`
-	Active          int       `json:"active"`
+	Loss            *peerLoss     `json:"loss,omitempty"`
+	LastUsed        int64         `json:"-"`
+	Jitter          float64       `json:"jitter,omitempty"`
+	Source          string        `json:"source,omitempty"`
+	PeerPort        int           `json:"peerPort,omitempty"`
+	LinkMS          float64       `json:"linkMS,omitempty"`
+	TargetMS        float64       `json:"targetMS,omitempty"`
+	Success         int64         `json:"success,omitempty"`
+	Goodput         float64       `json:"goodput,omitempty"`
+	GoodAt          int64         `json:"goodAt,omitempty"`
+	Via             string        `json:"via"`
+	MS              float64       `json:"ms"`
+	Failure         float64       `json:"failure"`
+	At              int64         `json:"at"`
+	Error           string        `json:"error,omitempty"`
+	Mbps            float64       `json:"mbps,omitempty"`
+	SpeedAt         int64         `json:"speedAt,omitempty"`
+	SpeedIncomplete bool          `json:"speedIncomplete,omitempty"`
+	SpeedFailure    *probeFailure `json:"speedFailure,omitempty"`
+	Active          int           `json:"active"`
 }
 type meshReply struct {
 	Packed   bool       `json:"deflate1,omitempty"`
@@ -273,6 +285,7 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		session.attach(conn)
 		return
 	}
+	probeDeadline := time.Now().Add(meshProbeBudget)
 	elapsed := startMeasurement()
 	network := "tcp"
 	if q.UDP {
@@ -298,13 +311,7 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		if q.Light {
 			return
 		}
-		conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-		block := make([]byte, 32768)
-		for i := 0; i < meshProbeBytes; i += len(block) {
-			if _, err := conn.Write(block); err != nil {
-				return
-			}
-		}
+		writeMeshProbe(conn, nil, probeDeadline)
 		return
 	}
 	conn.SetDeadline(time.Time{})
@@ -317,6 +324,26 @@ func (m *mesh) terminal(conn *tls.Conn, targets map[string]string, c *config, cf
 		stream = pack(conn, nil)
 	}
 	bridge(stream, backend)
+}
+
+// Intermediate hops share a single deadline for both directions. Only the
+// final exit generates data, and a short upstream read stays a short read.
+func writeMeshProbe(dst, src net.Conn, deadline time.Time) {
+	if dst.SetWriteDeadline(deadline) != nil {
+		return
+	}
+	if src != nil {
+		if src.SetReadDeadline(deadline) == nil {
+			io.CopyN(dst, src, meshProbeBytes)
+		}
+		return
+	}
+	block := make([]byte, 32768)
+	for i := 0; i < meshProbeBytes; i += len(block) {
+		if _, err := dst.Write(block); err != nil {
+			return
+		}
+	}
 }
 
 func (m *mesh) dial(ctx context.Context, e meshExit, q meshRequest, st *pathStat) (net.Conn, error) {
@@ -388,8 +415,10 @@ func (m *mesh) observe(route, via string, elapsed time.Duration, err error, mbps
 			v.Mbps = mbps
 			v.SpeedAt = now
 			v.SpeedIncomplete = false
+			v.SpeedFailure = nil
 		} else if measure.SpeedIncomplete {
 			v.SpeedIncomplete = true
+			v.SpeedFailure = measure.SpeedFailure
 		}
 	}
 	return *v
@@ -599,11 +628,35 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	reply.Error = "入口及候选出口均未连接目标"
 	sendFrame(conn, reply)
 }
+func readMeshProbe(c net.Conn, deadline time.Time) (float64, *probeFailure) {
+	start := startMeasurement()
+	err := c.SetReadDeadline(deadline)
+	var n int64
+	if err == nil {
+		n, err = io.CopyN(io.Discard, c, meshProbeBytes)
+	}
+	elapsed := start()
+	if speed := measuredMbps(n, elapsed); err == nil && speed > 0 {
+		return speed, nil
+	}
+	reason := "读取中断"
+	switch {
+	case os.IsTimeout(err):
+		reason = "读取超时"
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		reason = "对端提前结束"
+	case err == nil:
+		reason = "计时无效"
+	}
+	return 0, &probeFailure{Bytes: n, Expected: meshProbeBytes, MS: elapsed.Milliseconds(), Reason: reason}
+}
+
 func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 	var wg sync.WaitGroup
 	results := make([]pathStat, len(list))
-	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), meshProbeBudget)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 	for i, e := range list {
 		wg.Add(1)
 		go func() {
@@ -624,12 +677,8 @@ func (m *mesh) probe(conn net.Conn, q meshRequest, list []meshExit) {
 			if err == nil {
 				defer c.Close()
 				if e.host != "" && !q.Light {
-					c.SetReadDeadline(time.Now().Add(4 * time.Second))
-					transferTime := startMeasurement()
-					if n, readErr := io.CopyN(io.Discard, c, meshProbeBytes); readErr == nil {
-						speed = measuredMbps(n, transferTime())
-					}
-					measure.SpeedIncomplete = speed <= 0
+					speed, measure.SpeedFailure = readMeshProbe(c, deadline)
+					measure.SpeedIncomplete = measure.SpeedFailure != nil
 				}
 			}
 			if measure.Loss != nil {

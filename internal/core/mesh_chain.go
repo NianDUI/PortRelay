@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"slices"
 	"sort"
@@ -204,6 +203,7 @@ func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets
 	if c != nil || !m.consumeChain(q) {
 		return
 	}
+	probeDeadline := time.Now().Add(meshProbeBudget)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	var remote net.Conn
@@ -230,17 +230,10 @@ func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets
 		if q.Light {
 			return
 		}
-		conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
 		if r.position == len(r.nodes)-1 {
-			block := make([]byte, 32768)
-			for i := 0; i < meshProbeBytes; i += len(block) {
-				if _, err := conn.Write(block); err != nil {
-					return
-				}
-			}
+			writeMeshProbe(conn, nil, probeDeadline)
 		} else {
-			remote.SetReadDeadline(time.Now().Add(4 * time.Second))
-			io.CopyN(conn, remote, meshProbeBytes)
+			writeMeshProbe(conn, remote, probeDeadline)
 		}
 		return
 	}

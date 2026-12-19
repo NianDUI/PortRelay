@@ -479,6 +479,50 @@ func TestMeshFallback(t *testing.T) {
 	if len(res.Paths) != 2 || res.Paths[0].Mbps <= 0 || res.Paths[0].TargetMS <= 0 || res.Paths[0].LinkMS <= 0 {
 		t.Fatal(res)
 	}
+	t.Run("SlowProbe", func(t *testing.T) {
+		// 512 KiB over a steady ~0.93 Mbps link needs more than four seconds.
+		// Use a separate TLS listener so no real relay or device is involved.
+		l := listen()
+		defer l.Close()
+		go func() {
+			raw, err := l.Accept()
+			if err != nil {
+				return
+			}
+			stream := tls.Server(raw, cert)
+			defer stream.Close()
+			stream.SetDeadline(time.Now().Add(10 * time.Second))
+			var req meshRequest
+			if readFrame(stream, &req) != nil || !req.Probe || req.Light || sendFrame(stream, meshReply{}) != nil {
+				return
+			}
+			block := make([]byte, 32768)
+			for i := 0; i < meshProbeBytes; i += len(block) {
+				time.Sleep(280 * time.Millisecond)
+				if _, err := stream.Write(block); err != nil {
+					return
+				}
+			}
+		}()
+		req := query()
+		req.Probe = true
+		req.Exits[0].Port = l.Addr().(*net.TCPAddr).Port
+		stream, reply, err := cl.connectMesh(t.Context(), 0, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		for _, p := range reply.Paths {
+			if p.Via == "" {
+				continue
+			}
+			if p.Error != "" || p.SpeedIncomplete || p.Mbps <= 0 || p.Mbps > 1.1 || p.SpeedAt != p.At {
+				t.Fatalf("slow transfer: %+v", p)
+			}
+			return
+		}
+		t.Fatal("missing relay path")
+	})
 	q = query()
 	q.Until = time.Now().Unix() + 60
 	peer := first.cert.Certificate[0]
@@ -655,15 +699,19 @@ func testDownloadSwitch(t *testing.T, helper, anchor *mesh, cfg *tls.Config, via
 func TestMeshIncompleteSpeed(t *testing.T) {
 	m := mesh{paths: make(map[string]map[string]*pathStat)}
 	observe := func(speed float64, incomplete bool) pathStat {
-		return m.observe("echo", "peer", time.Millisecond, nil, speed, pathStat{SpeedIncomplete: incomplete})
+		sample := pathStat{SpeedIncomplete: incomplete}
+		if incomplete {
+			sample.SpeedFailure = &probeFailure{Bytes: 32768, Expected: meshProbeBytes, MS: 5300, Reason: "读取超时"}
+		}
+		return m.observe("echo", "peer", time.Millisecond, nil, speed, sample)
 	}
 	old := observe(8, false)
 	for _, p := range []pathStat{observe(0, true), observe(0, false)} {
-		if !p.SpeedIncomplete || p.Error != "" || p.SpeedAt != old.SpeedAt || p.Mbps != 8 {
+		if !p.SpeedIncomplete || p.SpeedFailure == nil || p.SpeedFailure.Bytes != 32768 || p.Error != "" || p.SpeedAt != old.SpeedAt || p.Mbps != 8 {
 			t.Fatalf("lost historical speed or reachability: %+v", p)
 		}
 	}
-	if p := observe(6, false); p.SpeedIncomplete || p.Mbps != 6 {
+	if p := observe(6, false); p.SpeedIncomplete || p.SpeedFailure != nil || p.Mbps != 6 {
 		t.Fatalf("recovery: %+v", p)
 	}
 }
@@ -677,5 +725,36 @@ func TestPeerForgetRenewedLease(t *testing.T) {
 	ports.forget("peer", old)
 	if ports.cached("peer") != renewed {
 		t.Fatal("a stale failure removed the renewed lease")
+	}
+}
+
+func TestMeshProbePartial(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		closeEarly bool
+		want       string
+	}{{"stall", false, "读取超时"}, {"short", true, "对端提前结束"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, exit := net.Pipe()
+			dst, entry := net.Pipe()
+			defer src.Close()
+			defer dst.Close()
+			defer entry.Close()
+			defer exit.Close()
+			go func() {
+				defer dst.Close()
+				writeMeshProbe(dst, src, time.Now().Add(time.Second))
+			}()
+			go func() {
+				exit.Write(make([]byte, 32768))
+				if tc.closeEarly {
+					exit.Close()
+				}
+			}()
+			speed, f := readMeshProbe(entry, time.Now().Add(250*time.Millisecond))
+			if speed != 0 || f == nil || f.Bytes != 32768 || f.Expected != meshProbeBytes || f.Reason != tc.want {
+				t.Fatalf("incomplete data counted as speed or wrong cause: %v %+v", speed, f)
+			}
+		})
 	}
 }

@@ -110,6 +110,9 @@ func TestMeshLive(t *testing.T) {
 			speed = p.Mbps
 		}
 		t.Logf("%d hops via %q: %.1f ms, %.2f Mbps, %s", hops, p.Via, p.MS, speed, p.Error)
+		if f := p.SpeedFailure; f != nil {
+			t.Logf("incomplete: %s (%d/%d bytes in %d ms)", f.Reason, f.Bytes, f.Expected, f.MS)
+		}
 		if hops == len(hosts) && p.Error == "" && p.PeerPort > 0 && speed > 0 {
 			ok = true
 		}
