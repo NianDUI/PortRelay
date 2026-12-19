@@ -144,7 +144,7 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
+	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "systemActive": m.lan.active != nil && m.lan.active.InterfaceDone() != nil, "systemReady": m.lan.systemReady(), "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
 }
 
 type managedFile struct{ ManagedConfig *lan.Config }
@@ -161,4 +161,16 @@ func (m *manager) loadLAN() {
 			m.lan.lastError = "虚拟网络配置损坏"
 		}
 	}
+}
+
+func (l *localLAN) systemReady() bool {
+	if l.active == nil || !l.effective.Managed || !time.Now().Before(l.until) {
+		return false
+	}
+	for _, r := range l.effective.Ports {
+		if !r.Share {
+			return true
+		}
+	}
+	return false
 }

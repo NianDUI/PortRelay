@@ -41,6 +41,7 @@
  <label class="toggle"><input type="checkbox" id="lanAssist">自动互联 · P2P 优先，失败时通过配置中心中转</label>
  <p>两端都需要受管模式和自动互联。开启后使用配置中心发现对端，双方会交换当前 UDP 地址，忽略手动填写的对端地址。中转只传输 WireGuard 加密包。</p>
  <div id="lanLinks"></div>
+ <div id="lanSystem" hidden><p>启用受管模式并授权至少一条访问规则后，可连接 Android 系统网卡。仅路由已授权的对端虚拟 IP。已有 VPN 时请使用本机端口。权限变更或核心重启后需重新连接。</p><button id="lanVPN">连接系统网卡</button></div>
  <label class="toggle"><input type="checkbox" id="lanEnabled">启用虚拟局域网</label>
  <button class="primary" id="lanSave">保存并应用</button></div></section>
  <section><h2>核心管理</h2><button id="toolRestart">重启核心</button><button id="toolDisconnect">断开全部</button><p id="toolInfo"></p></section>

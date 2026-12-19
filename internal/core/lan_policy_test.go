@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"path/filepath"
-	"portrelay/internal/lan"
 	"testing"
 	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+	"portrelay/internal/lan"
 )
 
 func TestManagedLANRevoke(t *testing.T) {
@@ -73,13 +77,23 @@ func TestManagedLANRevoke(t *testing.T) {
 	if s.lan.active == nil || c.lan.active == nil {
 		t.Fatal(s.lan.lastError, c.lan.lastError)
 	}
+	if s.lan.systemReady() || !c.lan.systemReady() {
+		t.Fatal("only a managed outbound port can enable the interface")
+	}
+	if e := c.lan.active.AttachInterface(func(ip netip.Addr, peers []netip.Addr, mtu int) (tun.Device, error) {
+		d, _, err := netstack.CreateNetTUN([]netip.Addr{ip}, nil, mtu)
+		return d, err
+	}); e != nil {
+		t.Fatal(e)
+	}
+	done := c.lan.active.InterfaceDone()
 	conn, e := net.DialTimeout("tcp", f, 2*time.Second)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer conn.Close()
 	echo := func() {
-		conn.SetDeadline(time.Now().Add(4 * time.Second))
+		conn.SetDeadline(time.Now().Add(12 * time.Second))
 		if _, e := conn.Write([]byte("go")); e != nil {
 			t.Fatal(e)
 		}
@@ -92,9 +106,20 @@ func TestManagedLANRevoke(t *testing.T) {
 	s.setLANPolicy(&p)
 	c.setLANPolicy(&cp)
 	echo()
+	if c.lan.active.InterfaceDone() != done {
+		t.Fatal("unchanged grant interrupted the interface")
+	}
 	deny := cp
 	deny.Rules = nil
 	c.setLANPolicy(&deny)
+	if c.lan.systemReady() {
+		t.Fatal("ready after revoke")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("interface stayed open after revoke")
+	}
 	conn.SetReadDeadline(time.Now().Add(time.Second))
 	if _, e = conn.Read(make([]byte, 1)); e == nil {
 		t.Fatal("session not closed")

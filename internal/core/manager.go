@@ -529,6 +529,9 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+var startNativeLAN func(*manager) func()
+
 func runClient(ctx context.Context, path string, c config) error {
 	m := &manager{restart: make(chan struct{}, 1), path: path, ctx: ctx, started: time.Now()}
 	if err := m.readPause(); err != nil {
@@ -536,6 +539,9 @@ func runClient(ctx context.Context, path string, c config) error {
 	}
 	m.loadQuality()
 	m.loadLAN()
+	if startNativeLAN != nil {
+		defer startNativeLAN(m)()
+	}
 	m.login = startupItem(path)
 	m.autoStart = m.login.installed()
 	loadRules(filepath.Dir(path))

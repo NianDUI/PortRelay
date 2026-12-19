@@ -47,6 +47,10 @@ public class Main extends Activity {
    public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){
     String url=req.getUrl().toString();
     if(url.equals("portrelay://install")&&req.isForMainFrame()&&req.hasGesture())installUpdate();
+    if(req.isForMainFrame()&&req.hasGesture()){
+     if(url.equals("portrelay://lan-on"))requestLan();
+     if(url.equals("portrelay://lan-off"))startService(new Intent(Main.this,LanVPN.class).setAction(LanVPN.DISCONNECT));
+    }
     if(url.equals("portrelay://scan"))scan();
     return !url.startsWith(URL);
    }
@@ -85,6 +89,20 @@ public class Main extends Activity {
    if(!"true".equals(r))moveTaskToBack(true);
   });
  }
+ void requestLan(){
+  if(LanVPN.occupied(this)){
+   Toast.makeText(this,"已有系统 VPN，PortRelay 不会接管。可继续使用本机端口。",Toast.LENGTH_LONG).show();
+   return;
+  }
+  new AlertDialog.Builder(this).setTitle("连接系统虚拟网卡？")
+   .setMessage("Android 只能同时运行一个 VPN。其他应用将可通过已授权的虚拟 IP 和端口访问共享服务。断开或授权变更后需手动重连。")
+   .setNegativeButton("取消",null).setPositiveButton("继续",(dialog,which)->{
+    if(LanVPN.occupied(this)){Toast.makeText(this,"已有系统 VPN，取消连接",Toast.LENGTH_LONG).show();return;}
+    Intent auth=android.net.VpnService.prepare(this);
+    if(auth==null)startForegroundService(new Intent(this,LanVPN.class));
+    else startActivityForResult(auth,22);
+   }).show();
+ }
  void installUpdate(){
   try{
    PackageManager pm=getPackageManager();
@@ -111,6 +129,7 @@ public class Main extends Activity {
  }
  protected void onActivityResult(int req,int code,Intent data){
   super.onActivityResult(req,code,data);
+  if(req==22&&code==RESULT_OK)startForegroundService(new Intent(this,LanVPN.class));
   if(req==21&&code==RESULT_OK&&data!=null)scanned=data.getStringExtra("code");
  }
  void visibility(boolean on){

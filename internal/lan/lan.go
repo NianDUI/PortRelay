@@ -37,6 +37,10 @@ type Config struct {
 	Ports   []Port
 }
 type Network struct {
+	ctx       context.Context
+	approved  []Port
+	child     *Network
+	adapter   *serviceInterface
 	listeners []io.Closer
 	cancel    context.CancelFunc
 	dev       *device.Device
@@ -75,9 +79,19 @@ func (n *Network) Close() {
 	for _, l := range n.listeners {
 		l.Close()
 	}
+	n.DetachInterface()
 	n.dev.Close()
 }
 func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error) {
+	return StartWithInterface(ctx, c, key, nil)
+}
+
+// StartWithInterface preserves loopback mappings. A platform can also supply
+// a host adapter after the manager has applied the member policy.
+func StartWithInterface(ctx context.Context, c Config, key *ecdh.PrivateKey, open OpenInterface) (*Network, error) {
+	if open != nil && !c.Managed {
+		return nil, fmt.Errorf("系统虚拟网卡需要受管模式")
+	}
 	local, e := netip.ParseAddr(c.IP)
 	if e != nil || !local.Is4() || !local.IsPrivate() || c.Listen == 0 {
 		return nil, fmt.Errorf("需要私有 IPv4 地址和非零监听端口")
@@ -149,7 +163,7 @@ func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	n := &Network{nil, cancel, device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, "")), stack, local}
+	n := &Network{ctx: ctx, cancel: cancel, dev: device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, "")), stack: stack, local: local}
 	if e = n.dev.IpcSet(text.String()); e == nil {
 		e = n.dev.Up()
 	}
@@ -158,20 +172,33 @@ func Start(ctx context.Context, c Config, key *ecdh.PrivateKey) (*Network, error
 		return nil, e
 	}
 	for _, r := range rules {
-		if e = n.open(ctx, r, groups[service{r.Remote, r.UDP}]); e != nil {
+		if e = n.open(ctx, r, groups[service{r.Remote, r.UDP}], nil); e != nil {
+			n.Close()
+			return nil, e
+		}
+	}
+	if c.Managed {
+		n.approved = rules
+	}
+	if open != nil {
+		if e = n.AttachInterface(open); e != nil {
 			n.Close()
 			return nil, e
 		}
 	}
 	return n, nil
 }
-func (n *Network) open(ctx context.Context, r Port, allowedPeers map[netip.Addr]bool) error {
+func (n *Network) open(ctx context.Context, r Port, allowedPeers map[netip.Addr]bool, ingress *netstack.Net) error {
 	peer := netip.MustParseAddr(r.Peer)
 	local := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), r.Local)
 	remote := netip.AddrPortFrom(peer, r.Remote)
 	listen, target := local, remote
+	if ingress != nil {
+		listen = remote
+	}
 	if r.Share {
 		listen, target = netip.AddrPortFrom(n.local, r.Remote), local
+		ingress = n.stack
 	}
 	dial := func(proto string) (net.Conn, error) {
 		d, stop := context.WithTimeout(ctx, 6*time.Second)
@@ -183,13 +210,19 @@ func (n *Network) open(ctx context.Context, r Port, allowedPeers map[netip.Addr]
 	}
 	allowed := func(a net.Addr) bool {
 		addr, e := netip.ParseAddrPort(a.String())
-		return e == nil && (!r.Share || allowedPeers[addr.Addr()])
+		if e != nil {
+			return false
+		}
+		if r.Share {
+			return allowedPeers[addr.Addr()]
+		}
+		return ingress == nil || addr.Addr() == n.local
 	}
 	if r.UDP {
 		var socket net.PacketConn
 		var e error
-		if r.Share {
-			socket, e = n.stack.ListenUDPAddrPort(listen)
+		if ingress != nil {
+			socket, e = ingress.ListenUDPAddrPort(listen)
 		} else {
 			socket, e = net.ListenPacket("udp4", listen.String())
 		}
@@ -202,8 +235,8 @@ func (n *Network) open(ctx context.Context, r Port, allowedPeers map[netip.Addr]
 	}
 	var l net.Listener
 	var e error
-	if r.Share {
-		l, e = n.stack.ListenTCPAddrPort(listen)
+	if ingress != nil {
+		l, e = ingress.ListenTCPAddrPort(listen)
 	} else {
 		l, e = net.Listen("tcp4", listen.String())
 	}

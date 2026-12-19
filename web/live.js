@@ -1230,7 +1230,12 @@ async function refreshLANStatus(){
  const r=await fetch('/api/lan',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
  if(r.ok)drawLANStatus(await r.json())
 }
+$('lanVPN').onclick=()=>location.href=$('lanVPN').dataset.active==='yes'?'portrelay://lan-off':'portrelay://lan-on'
 function drawLANStatus(x){
+ $('lanSystem').hidden=!new URLSearchParams(location.search).has('android')||!Object.hasOwn(x,'systemActive')
+ $('lanVPN').textContent=x.systemActive?'断开系统网卡':'连接系统网卡'
+ $('lanVPN').dataset.active=x.systemActive?'yes':'no'
+ $('lanVPN').disabled=!x.systemActive&&!x.systemReady
  patchHTML($('lanLinks'),Object.entries(x.links||{}).sort().map(([ip,v])=>'<div class="remoteLine"><span>'+esc(ip)+' · 已发送 · 直连 '+size(v.Direct)+' / 中转 '+size(v.Relay)+'</span><b>'+esc(v.Status)+'</b></div>').join(''))
  $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中 · '+(x.allowed??x.config.Ports?.length??0)+' 条生效规则':'虚拟网络未启用')
 }
