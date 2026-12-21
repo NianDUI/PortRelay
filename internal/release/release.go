@@ -14,8 +14,8 @@ import (
 const Version = "1.2.13"
 const Build = 37
 const CoreAPI = 1
-const CoreBuild = 37
-const CoreVersion = "1.2.13"
+const CoreBuild = 38
+const CoreVersion = "1.2.14"
 
 var CoreFiles = map[string]string{"darwin-arm64": "core-darwin-arm64", "windows-amd64": "core-windows-amd64.exe", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}
 

@@ -174,6 +174,10 @@ func TestDeviceSync(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		builds := call(primary, adminKey, syncReq{Op: "build"}).MirrorBuilds
+		if builds[fingerprint(second.Cert)].Label != buildLabel {
+			t.Fatal("missing authenticated replica build")
+		}
 		c.Pins[second.Host] = extra.Cert
 		if _, _, err = backupPlan(c, old); err == nil {
 			t.Fatal("changed replica certificate")

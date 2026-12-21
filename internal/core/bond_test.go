@@ -51,7 +51,16 @@ func TestBondAckHeadroom(t *testing.T) {
 	}
 }
 
-func TestBondFailover(t *testing.T) {
+func TestBondFailover(t *testing.T) { runBondFailover(t, false) }
+
+func TestBondSoak(t *testing.T) {
+	if os.Getenv("PORTRELAY_BOND_SOAK") != "1" {
+		t.Skip("set PORTRELAY_BOND_SOAK=1 for two-minute transfer")
+	}
+	runBondFailover(t, true)
+}
+
+func runBondFailover(t *testing.T, soak bool) {
 	dir := t.TempDir()
 	keys := filepath.Join(dir, "keys")
 	os.Mkdir(keys, 0700)
@@ -81,6 +90,11 @@ func TestBondFailover(t *testing.T) {
 	dial := func(host string, join bool) *bondLane {
 		x, y := bondPair(t)
 		go serveBond(x, sc, map[string]string{"test": target.Addr().String()})
+		if soak {
+			deadline := time.Now().Add(3 * time.Minute)
+			x.SetDeadline(deadline)
+			y.SetDeadline(deadline)
+		}
 		c := tls.Client(y, cc)
 		h := bondHello{ID: string(bytes.Repeat([]byte("a"), 64)), Host: host, Join: join, Route: "test", Mbps: 8}
 		var ok bool
@@ -97,6 +111,41 @@ func TestBondFailover(t *testing.T) {
 	defer s.cancel()
 	go func() { defer left.Close(); s.run(a) }()
 	s.joins <- b
+	var transferred int64
+	if soak {
+		deadline := time.Now().Add(3 * time.Minute)
+		left.SetDeadline(deadline)
+		right.SetDeadline(deadline)
+		block := make([]byte, 512<<10)
+		echo := make([]byte, len(block))
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for i := 1; i <= 480; i++ {
+			<-ticker.C
+			rand.Read(block)
+			if _, err := right.Write(block); err != nil {
+				t.Fatal(i, err)
+			}
+			if i%40 == 0 {
+				host := a.host
+				a.Close()
+				a = b
+				b = dial(host, true)
+				select {
+				case s.joins <- b:
+				case <-s.ctx.Done():
+					t.Fatal("session closed", i)
+				case <-time.After(5 * time.Second):
+					t.Fatal("join stalled", i)
+				}
+			}
+			if _, err := io.ReadFull(right, echo); err != nil || !bytes.Equal(echo, block) {
+				t.Fatal("incorrect echo", i, err)
+			}
+			transferred += int64(len(block))
+		}
+		t.Log("completed 12 alternating lane replacements", transferred)
+	}
 	payload := make([]byte, 6<<20)
 	rand.Read(payload)
 	go func() { right.Write(payload); right.(*net.TCPConn).CloseWrite() }()
@@ -114,7 +163,7 @@ func TestBondFailover(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.paths["a"].Down == 0 || f.paths["b"].Down == 0 || f.paths["a"].Down+f.paths["b"].Down != int64(len(payload)) {
+	if f.paths["a"].Down == 0 || f.paths["b"].Down == 0 || f.paths["a"].Down+f.paths["b"].Down != transferred+int64(len(payload)) {
 		t.Fatal(f.paths)
 	}
 	t.Log(f.paths["a"].Down, f.paths["b"].Down)

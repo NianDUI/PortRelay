@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/version"
+	"net"
 	"os"
 	"path/filepath"
 	"portrelay/internal/release"
@@ -17,6 +19,31 @@ import (
 const blockSize = 512 << 10
 
 var buildLabel = release.Platform + " " + release.CoreVersion
+
+func validBuildLabel(label string) bool {
+	platform, v, ok := strings.Cut(label, " ")
+	return ok && len(label) <= 64 && (release.Files[platform] != "" || platform == release.Platform) && version.IsValid("go"+v)
+}
+
+// Caller holds the hub lock. Match the current registered certificate, never
+// an address that might have been reassigned after a node replacement.
+func (h *syncHub) recentBuilds(now int64) map[string]mirrorBuild {
+	out := make(map[string]mirrorBuild)
+	for _, node := range h.data.Nodes[1:] {
+		id := fingerprint(node.Cert)
+		if b, ok := h.mirrorBuilds[id]; ok && b.Seen <= now && b.Seen >= now-180 {
+			out[id] = b
+		}
+	}
+	return out
+}
+
+func timeoutBuildLine(node syncNode, reports map[string]mirrorBuild) string {
+	if b, ok := reports[fingerprint(node.Cert)]; ok && validBuildLabel(b.Label) {
+		return node.Host + " · " + b.Label + " · 查询超时，主节点近 3 分钟内收到上报"
+	}
+	return node.Host + " · 不可用 · 版本查询超时"
+}
 
 func releaseReply(dir string, q syncReq) syncResp {
 	out := syncResp{BuildLabel: buildLabel}
@@ -63,6 +90,34 @@ func installRequired(m release.Manifest, platform, shell string, managed bool) b
 	return minimum != "" && version.Compare("go"+shell, "go"+minimum) < 0
 }
 
+// Only retry the read-only version lookup. Never replay a command or retry
+// rejected identities. Bound the second attempt even when the peer stalls.
+func queryBuild(ctx context.Context, query func(context.Context) (syncResp, error)) (syncResp, error) {
+	r, err := query(ctx)
+	var invalid *tls.CertificateVerificationError
+	if ctx.Err() != nil || errors.As(err, &invalid) || !buildTimeout(err) {
+		return r, err
+	}
+	return retryBuild(ctx, 12*time.Second, query)
+}
+
+func retryBuild(ctx context.Context, limit time.Duration, query func(context.Context) (syncResp, error)) (syncResp, error) {
+	retry, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	r, err := query(retry)
+	// exchange closes the socket when the deadline fires. A blocked TLS read
+	// can consequently report net.ErrClosed instead of a timeout.
+	if ctx.Err() == nil && retry.Err() == context.DeadlineExceeded && errors.Is(err, net.ErrClosed) {
+		return r, context.DeadlineExceeded
+	}
+	return r, err
+}
+
+func buildTimeout(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
+}
+
 func (a *syncAgent) update(ctx context.Context, action string) (map[string]string, error) {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
@@ -77,23 +132,34 @@ func (a *syncAgent) update(ctx context.Context, action string) (map[string]strin
 	ctx, cancel := context.WithTimeout(ctx, 85*time.Second)
 	defer cancel()
 	results := make([]string, len(nodes))
+	timedOut := make([]bool, len(nodes))
+	failed := make([]bool, len(nodes))
 	var wg sync.WaitGroup
 	var primary syncResp
 	for i, n := range nodes {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, e := exchange(ctx, n, cert, syncReq{Op: "build"})
+			r, e := queryBuild(ctx, func(attempt context.Context) (syncResp, error) {
+				return exchange(attempt, n, cert, syncReq{Op: "build"})
+			})
 			if i == 0 {
 				primary = r
 			}
-			if e != nil || r.BuildLabel == "" {
+			if e != nil || !validBuildLabel(r.BuildLabel) {
+				failed[i] = true
+				timedOut[i] = buildTimeout(e)
 				r.BuildLabel = "不可用"
 			}
 			results[i] = n.Host + " · " + r.BuildLabel
 		}()
 	}
 	wg.Wait()
+	for i, expired := range timedOut {
+		if expired {
+			results[i] = timeoutBuildLine(nodes[i], primary.MirrorBuilds)
+		}
+	}
 	state := coreState(coreDir(a.m.path))
 	shell := os.Getenv("PORTRELAY_SHELL")
 	if shell == "" {
@@ -127,7 +193,7 @@ func (a *syncAgent) update(ctx context.Context, action string) (map[string]strin
 		}
 	}
 	for i, line := range results {
-		if strings.HasSuffix(line, " · 不可用") {
+		if failed[i] {
 			continue
 		}
 		parts := strings.Fields(line)

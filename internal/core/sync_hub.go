@@ -85,17 +85,23 @@ type syncReq struct {
 	Profile                    *profile
 	Paths                      map[string]map[string][]pathStat
 }
+type mirrorBuild struct {
+	Label string
+	Seen  int64
+}
+
 type syncResp struct {
-	SupportsBackupRefresh  bool            `json:",omitempty"`
-	Linked                 bool            `json:",omitempty"`
-	LAN                    *lanPolicy      `json:",omitempty"`
-	Address                string          `json:",omitempty"`
-	Released               bool            `json:",omitempty"`
-	HealthOK               bool            `json:",omitempty"`
-	Samples                []peerSample    `json:",omitempty"`
-	Health                 []peerView      `json:",omitempty"`
-	Snapshot               *remoteSnapshot `json:",omitempty"`
-	Request                *remoteRequest  `json:",omitempty"`
+	MirrorBuilds           map[string]mirrorBuild `json:",omitempty"`
+	SupportsBackupRefresh  bool                   `json:",omitempty"`
+	Linked                 bool                   `json:",omitempty"`
+	LAN                    *lanPolicy             `json:",omitempty"`
+	Address                string                 `json:",omitempty"`
+	Released               bool                   `json:",omitempty"`
+	HealthOK               bool                   `json:",omitempty"`
+	Samples                []peerSample           `json:",omitempty"`
+	Health                 []peerView             `json:",omitempty"`
+	Snapshot               *remoteSnapshot        `json:",omitempty"`
+	Request                *remoteRequest         `json:",omitempty"`
 	Cards                  []lanCard
 	BuildLabel             string
 	Manifest, Block        []byte
@@ -111,13 +117,14 @@ type syncResp struct {
 	LastSeen               map[string]int64
 }
 type syncHub struct {
-	lanPresence map[lanPair]*quic.Conn
-	lanWait     map[lanPair]*lanWait
-	health      peerTable
-	remote      map[string]*remoteSlot
-	cards       map[string]lanCard
-	reports     map[string]deviceReport
-	builds      map[string]string
+	mirrorBuilds map[string]mirrorBuild
+	lanPresence  map[lanPair]*quic.Conn
+	lanWait      map[lanPair]*lanWait
+	health       peerTable
+	remote       map[string]*remoteSlot
+	cards        map[string]lanCard
+	reports      map[string]deviceReport
+	builds       map[string]string
 	sync.Mutex
 	path         string
 	owner, self  []byte
@@ -298,9 +305,15 @@ func (h *syncHub) serve(conn *tls.Conn) {
 	h.Lock()
 	if q.Op == "build" || q.Op == "package" {
 		allowed := h.allowed(raw, q.Op)
+		var builds map[string]mirrorBuild
+		if allowed && q.Op == "build" && h.primary() {
+			builds = h.recentBuilds(time.Now().Unix())
+		}
 		h.Unlock()
 		if allowed {
-			syncWrite(conn, releaseReply(filepath.Join(filepath.Dir(h.path), "releases"), q))
+			reply := releaseReply(filepath.Join(filepath.Dir(h.path), "releases"), q)
+			reply.MirrorBuilds = builds
+			syncWrite(conn, reply)
 		} else {
 			syncWrite(conn, syncResp{Error: "未授权"})
 		}
@@ -417,6 +430,12 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	if q.Op == "mirror" {
 		if !h.allowed(raw, q.Op) {
 			return out, denied
+		}
+		if validBuildLabel(q.BuildLabel) {
+			if h.mirrorBuilds == nil {
+				h.mirrorBuilds = make(map[string]mirrorBuild)
+			}
+			h.mirrorBuilds[id] = mirrorBuild{Label: q.BuildLabel, Seen: now}
 		}
 		out.Sequence = h.data.Sequence
 		if q.Sequence != out.Sequence {

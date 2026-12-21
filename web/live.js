@@ -1150,7 +1150,7 @@ function releaseNodes(text,relays){
  for(const line of (text||'').split('\n')){
   const [host,build,hint]=line.split(' · ')
   if(!host||!build)continue
-  entries.set(host,[build==='不可用'?'未获取':build,build==='不可用'?'版本查询失败':hint])
+  entries.set(host,[build==='不可用'?'未获取':build,build==='不可用'?(hint||'版本查询失败'):hint])
  }
  for(const node of relays||[]){
   if(!node.host||entries.has(node.host))continue

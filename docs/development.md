@@ -169,3 +169,7 @@ go test -count=1 -v -run '^TestMeshLive$' ./internal/core
 ## Windows UDP 回归
 
 主模块的最低 Go 版本为 1.26.2。Go 1.26.0 与 1.26.1 的 Windows 异步 UDP 接收存在[栈内存损坏风险](https://github.com/golang/go/commit/1a44be4cecdc742ac6cce9825f9ffc19857c99f3)。[首次异常](https://github.com/NianDUI/PortRelay/actions/runs/50729770130/attempts/1)发生在 Go 1.26.0 关闭发现连接时，堆栈停在 `runtime.deferreturn`。这与[上游报告](https://github.com/golang/go/issues/80195)相符，但未能独立确认因果关系。最低版本和发行工具链均应通过全仓测试和三轮受管局域网中断恢复测试。
+
+### 双链路持续传输验收
+
+运行 `PORTRELAY_BOND_SOAK=1 go test -race -count=1 -timeout 4m -v ./internal/core -run "^TestBondSoak$"`。测试仅监听回环地址，持续约两分钟。每十秒轮流重建一条 TLS 链路，最后再断开一条，核验回显内容、目标连接次数和两路流量总和。
