@@ -58,6 +58,21 @@ def check_switch(rows, seconds=180):
         print("仅验证采样流程，模拟器结果不能用于真机验收。")
 
 
+def report_idle(rows, strict):
+    off = sum(r.get("screen") == "off" for r in rows)
+    deep = sum(r.get("screen") == "off" and r.get("deep_state") == "IDLE"
+               and r.get("forced_idle") == "false" for r in rows)
+    forced = sum(r.get("forced_idle") == "true" for r in rows)
+    unknown = sum(r.get("screen") not in ("on", "off")
+                  or r.get("deep_state") in (None, "", "unknown")
+                  or r.get("forced_idle") not in ("true", "false") for r in rows)
+    print(f"共 {len(rows)} 次采样 · 熄屏 {off} 次 · 熄屏且未强制的深度空闲 {deep} 次"
+          f" · 强制空闲 {forced} 次 · 状态不完整 {unknown} 次")
+    if strict:
+        require(not forced, "记录中存在强制空闲，不能用于自然待机验收")
+        require(deep > 0, "未采到熄屏且未强制的深度空闲状态")
+
+
 def rate(rows):
     hours = (int(rows[-1]["elapsed"]) - int(rows[0]["elapsed"])) / 3600
     return (int(rows[0]["level"]) - int(rows[-1]["level"])) / hours
@@ -69,16 +84,21 @@ def main():
     parser.add_argument("--switch-seconds", type=int, default=180, help="应与设备端采样时长一致")
     parser.add_argument("--battery", type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--require-doze", action="store_true", help="要求每组耗电记录均采到非强制的深度空闲状态")
     args = parser.parse_args()
+    if args.require_doze and not args.battery:
+        parser.error("--require-doze 需要 --battery")
     if not (args.switch or args.battery) or (args.baseline and not args.battery):
         parser.error("请提供 --switch，或 --battery 和可选的 --baseline")
     if args.switch:
         check_switch(load(args.switch, "switch"), args.switch_seconds)
     if args.battery:
         rows = load(args.battery, "battery")
+        report_idle(rows, args.require_doze)
         print(f"整机耗电 {rate(rows):.2f} 个百分点/小时")
         if args.baseline:
             base = load(args.baseline, "baseline")
+            report_idle(base, args.require_doze)
             require(base[0]["build"] == rows[0]["build"], "基线与运行组版本不同")
             require(abs(int(base[-1]["elapsed"]) - int(rows[-1]["elapsed"])) <= 600, "两组时长不匹配")
             print(f"整机相对基线变化 {rate(rows)-rate(base):+.2f} 个百分点/小时，需人工核对两组负载。")

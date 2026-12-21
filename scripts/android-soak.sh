@@ -30,6 +30,17 @@ battery() {
     END{if(invalid || charging || !unplugged || level=="" || scale!=100) exit 1
         print level "," charge "," temp}'
 }
+idle_state() {
+    # Only sample in the two low-frequency battery runs. Never change idle policy.
+    dumpsys deviceidle | awk '
+    BEGIN{screen=state=forced="unknown"}
+    {for(i=1;i<=NF;i++){
+        if($i ~ /^mScreenOn=(true|false)$/) screen=($i=="mScreenOn=true" ? "on" : "off")
+        if($i ~ /^mState=[A-Z_]+$/) state=substr($i,8)
+        if($i ~ /^mForceIdle=(true|false)$/) forced=substr($i,12)
+    }}
+    END{print screen "," state "," forced}'
+}
 transport() {
     dumpsys connectivity | awk '
     /Active default network:/{active=$NF}
@@ -46,7 +57,7 @@ digest() {
         timeout 3 nc -w 2 127.0.0.1 16380 2>/dev/null |
         sed -n 's/.*"network":"\([a-f0-9]*\)".*/\1/p'
 }
-echo 'elapsed,device,build,mode,level,charge_uAh,temp_tenths_C,core_pid,transport,network'
+echo 'elapsed,device,build,mode,level,charge_uAh,temp_tenths_C,core_pid,transport,network,screen,deep_state,forced_idle'
 start=$(uptime_s)
 while :; do
     now=$(uptime_s)
@@ -58,13 +69,15 @@ while :; do
         echo 'PortRelay core unavailable' >&2;exit 1
     fi
     reading=,,
+    idle=,,
     hash=
     if [ "$mode" = switch ]; then
         hash=$(digest)
     else
         reading=$(battery) || { echo 'Charging, simulated or missing battery reading' >&2; exit 1; }
+        idle=$(idle_state)
     fi
-    echo "$elapsed,$device,$build,$mode,$reading,$pid,$(transport),$hash"
+    echo "$elapsed,$device,$build,$mode,$reading,$pid,$(transport),$hash,$idle"
     [ "$elapsed" -lt "$duration" ] || break
     delay=$((duration-elapsed))
     [ "$delay" -le "$interval" ] || delay=$interval

@@ -101,7 +101,7 @@ PORTRELAY_LAN_SOAK=1 go test -race -count=1 -timeout=11m -run '^TestLANAssistedT
 
 ## Android 真机后台验收
 
-使用已授权的 Android 真机和默认管理端口 16380。采样在手机上运行，切换无线网络时无需保持 ADB 连接。记录按开机时长计时，不申请唤醒锁，不修改充电状态、网络或系统电源策略。输出仅含设备类型、构建号、耗电读数、核心进程号、网络类型和网络标识摘要。切网和耗电分别测试，避免高频访问干扰耗电数据。
+使用已授权的 Android 真机和默认管理端口 16380。采样在手机上运行，切换无线网络时无需保持 ADB 连接。记录按开机时长计时，不申请唤醒锁，不修改充电状态、网络或系统电源策略。输出仅含设备类型、构建号、耗电读数、核心进程号、网络类型、网络标识摘要，以及耗电测试中的屏幕和系统空闲状态。切网和耗电分别测试，避免高频访问干扰耗电数据。
 
 在 Mac 终端选择设备，安装对应构建并启动转发后，执行以下命令。请保存打印的目录名，重新连接后仍需使用。
 
@@ -133,8 +133,10 @@ adb shell "cd '$d' && nohup setsid sh check.sh baseline >baseline.csv 2>baseline
 # 再过 8 小时取回对照数据
 adb shell cat "$d/baseline.err"
 adb pull "$d/baseline.csv" dist/baseline.csv
-python3 scripts/analyze-android-soak.py --battery dist/battery.csv --baseline dist/baseline.csv
+python3 scripts/analyze-android-soak.py --battery dist/battery.csv --baseline dist/baseline.csv --require-doze
 ```
+
+`--require-doze` 要求运行组和基线组都至少采到一次熄屏、系统深度空闲状态为 `IDLE` 且 `mForceIdle=false` 的样本。任一组出现强制空闲时拒绝这项验收。仅熄屏、轻度空闲和维护窗口均不计入。脚本只读取系统状态，设备不提供的字段标为 `unknown`。每 10 分钟一次的采样可能错过空闲时段，样本数无法换算为休眠时长，也不能证明休眠时业务一直可用。省略此选项可分析旧记录和普通耗电数据，但不能据此确认经历过深度空闲。运行 `python3 scripts/test-android-soak.py` 可用合成数据检查判定逻辑。
 
 输出为整机平均电量变化。电量百分比读数精度有限，差值不能直接归为应用耗电。确认结果已保存后，可删除本轮设备端临时目录中的脚本和记录。
 
