@@ -330,11 +330,23 @@ func (r *routeState) prediction(n int64) int64 {
 	return n
 }
 func (r *routeState) choose(n int64) ([]*pool, bool) {
+	nodes, spill, _ := r.chooseFor(r.prediction(n), false)
+	return nodes, spill
+}
+func (r *routeState) chooseFor(n int64, udp bool) ([]*pool, bool, bool) {
 	now := time.Now()
-	n = r.prediction(n)
-	list := append([]*pool(nil), r.pools...)
+	list := make([]*pool, 0, len(r.pools))
+	reset := func() {
+		list = list[:0]
+		for _, node := range r.pools {
+			if !udp || node.Type != "tcp" {
+				list = append(list, node)
+			}
+		}
+	}
+	reset()
 	if len(list) < 2 {
-		return list, false
+		return list, false, false
 	}
 	loads := map[string]utilization{}
 	for _, p := range list {
@@ -424,18 +436,19 @@ func (r *routeState) choose(n int64) ([]*pool, bool) {
 			x.Busy = true
 			loads[p.Host] = x
 		}
-		copy(list, r.pools)
+		reset()
 	}
 	order(r.Policy.preferredHost(n), r.Policy.preference(n), false, r.Policy.large(n))
 	saturated := auto && loads[list[0].Host].Busy
 	if saturated {
-		copy(list, r.pools)
+		reset()
 		order(r.Policy.LargeNode, r.Policy.Large, true, true)
 	} else if auto {
 		// Keep the chosen primary. Apply pressure ordering to the retry list too.
 		order(r.Policy.preferredHost(n), r.Policy.preference(n), true, r.Policy.large(n))
 	}
-	return list, saturated
+	kept := !saturated && r.keepEntry(list, loads, n, udp, now, penalty)
+	return list, saturated, kept
 }
 
 type counted struct {
@@ -515,6 +528,7 @@ func (r *routeState) pipe(ctx context.Context, local, remote net.Conn, label str
 			if label == "备用直连" {
 				f.target = r.Alternate
 			}
+			f.confirmEntry()
 			f.connected = time.Now().UnixMilli()
 			f.mu.Unlock()
 		}

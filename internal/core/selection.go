@@ -1,0 +1,129 @@
+package core
+
+import (
+	"math"
+	"sync/atomic"
+	"time"
+)
+
+// Each route generation owns its history. An old connection finishing after
+// a network change cannot nominate a relay on the new network.
+type entryChoice struct {
+	node *pool
+	at   time.Time
+}
+type entryHistory struct {
+	small, large atomic.Pointer[entryChoice]
+}
+
+func (r *routeState) recentEntry(udp, large bool) *atomic.Pointer[entryChoice] {
+	h := &r.tcpEntry
+	if udp {
+		h = &r.udpEntry
+	}
+	if large {
+		return &h.large
+	}
+	return &h.small
+}
+
+// Caller holds the metrics lock. Preserve cooldown, overload, pin and role
+// boundaries. A measured improvement outside the dead band wins immediately.
+func (r *routeState) keepEntry(nodes []*pool, loads map[string]utilization, n int64, udp bool, now time.Time, penalty time.Duration) bool {
+	p := r.Policy
+	large := p.large(n)
+	if p.Mode != "learn" || (udp && r.UDPBalance) || (!large && p.Weighted == "weighted") {
+		return false
+	}
+	if pin := p.preferredHost(n); pin != "" && pin != "auto" {
+		return false
+	}
+	last := r.recentEntry(udp, large).Load()
+	if last == nil || now.Sub(last.at) >= 30*time.Second || now.Before(last.at) || last.node == nodes[0] {
+		return false
+	}
+	best := nodes[0]
+	for i, node := range nodes {
+		if node != last.node {
+			continue
+		}
+		a, b := loads[best.Host], loads[node.Host]
+		if node.Mode == "off" || best.Mode == "off" || b.Busy || b.Forced || b.degraded || b.Penalty > a.Penalty || now.Sub(r.stats.failed[node.Host]) < penalty || (large && node.BulkRole.tier() != best.BulkRole.tier()) {
+			return false
+		}
+		if a.latencyMS > 10000 || b.latencyMS > 10000 {
+			return false
+		}
+		switch p.preference(n) {
+		case "stable":
+			if stability(b) > stability(a)+math.Max(5, stability(a)*.08) {
+				return false
+			}
+		case "bandwidth":
+			if a.available() <= 0 || b.available() < a.available()*.95 || b.latencyMS > a.latencyMS+math.Max(5, a.latencyMS*.08) {
+				return false
+			}
+		default:
+			return false
+		}
+		copy(nodes[1:i+1], nodes[:i])
+		nodes[0] = node
+		return true
+	}
+	return false
+}
+
+type entryPlan struct {
+	nodes        []*pool
+	large, spill bool
+	reason       string
+}
+
+// Monitoring shares the ordering rules, but must not consume round-robin credits.
+func (r *routeState) plan(n int64, udp, dial bool) entryPlan {
+	n = r.prediction(n)
+	nodes, spill, kept := r.chooseFor(n, udp)
+	large := r.Policy.large(n) || spill
+	plan := entryPlan{nodes: nodes, large: large, spill: spill}
+	if len(nodes) == 0 {
+		return plan
+	}
+	pin, pref := r.Policy.preferredHost(n), r.Policy.preference(n)
+	if spill {
+		pin, pref = r.Policy.LargeNode, r.Policy.Large
+	}
+	switch {
+	case pin != "" && pin != "auto" && pin == nodes[0].Host:
+		plan.reason = "指定节点"
+	case kept:
+		plan.reason = "指标接近，沿用近期入口"
+	case pref == "bandwidth":
+		plan.reason = "剩余带宽优先"
+	case pref == "stable" && r.Policy.Mode != "off":
+		plan.reason = "低延迟与稳定性优先"
+	default:
+		plan.reason = "配置顺序"
+	}
+	first := nodes[0]
+	if dial {
+		r.distribute(nodes, large)
+		if first != nodes[0] {
+			plan.reason = "加权分流"
+		}
+	}
+	if udp {
+		if dial && r.UDPBalance && len(nodes) > 1 && pin == "auto" {
+			prev := nodes[0]
+			r.balanceUDP(nodes)
+			if prev != nodes[0] {
+				plan.reason = "UDP 轮换"
+			}
+		}
+		prev := nodes[0]
+		r.rankUDP(nodes, n, spill)
+		if prev != nodes[0] {
+			plan.reason = "UDP 分段丢包较低"
+		}
+	}
+	return plan
+}

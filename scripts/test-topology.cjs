@@ -122,6 +122,40 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   assert((await p.locator('.netDetails').innerText()).includes('192.0.2.3 · 54321'))
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  }
+ for(const width of [1060,390]){
+  await p.setViewportSize({width,height:800})
+  await p.evaluate(()=>{
+   const key=$('meshRoute').value,h='192.0.2.2',other='192.0.2.3'
+   const base={listen:key,connected:1,protocol:'tcp',class:'小流量'}
+   state.rows[key].active={}
+   state.rows[key].selectionReason='指标接近，沿用近期入口'
+   state.mesh.flows=[
+    {...base,line:'直连',rule:'prefer',downRate:200,upRate:50},
+    {...base,line:'中转 '+h+':12345 → '+other,decision:'节点负载分流',downRate:250},
+    {...base,line:'聚合 '+h,decision:'大流量 · 剩余带宽优先',paths:[
+      {host:h,active:true,UpRate:50,DownRate:350},
+      {host:other,active:true,UpRate:100,DownRate:0},
+      {host:'192.0.2.4',active:false,DownRate:500}]},
+    {...base,line:'直连',end:1,downRate:999},
+    {...base,line:'直连',listen:'other',downRate:999}]
+   meshReadout=null;meshFilter='all';meshCache='';drawMesh(state)
+  })
+  const shares=p.locator('.netLive .netShare')
+  assert.deepEqual((await shares.allTextContents()).sort(),['10.0%','25.0%','25.0%','40.0%'])
+  const visible=await p.locator('#meshPaths').innerText()
+  for(const label of ['节点负载分流','聚合辅助路径','指标接近，沿用近期入口','直连优先'])assert(visible.includes(label),label)
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await p.evaluate(()=>{meshFilter='dual';drawMesh(state)})
+  assert.deepEqual(await shares.allTextContents(),['25.0%'])
+  await p.evaluate(()=>{state.mesh.flows=[{listen:$('meshRoute').value,connected:1,line:'直连'}];meshFilter='all';meshReadout=null;drawMesh(state)})
+  assert.deepEqual(await shares.allTextContents(),['空闲'])
+  await p.evaluate(()=>{
+   state.mesh.flows=[{listen:$('meshRoute').value,connected:1,line:'中转 192.0.2.2:3456',sideHost:'192.0.2.3',sideActive:true,sideRate:700,downRate:900,upRate:100}]
+   meshReadout=null;drawMesh(state)
+  })
+  assert.deepEqual((await shares.allTextContents()).sort(),['30.0%','70.0%'])
+  assert((await p.locator('.netLive').innerText()).includes('辅助下载'))
+ }
  assert.deepEqual(errors,[])
  console.log('External TCP topology passed')
  }finally{await browser.close()}

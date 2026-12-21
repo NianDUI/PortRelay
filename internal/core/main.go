@@ -335,9 +335,10 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 }
 
 type routeState struct {
-	links      atomic.Pointer[linkReport]
-	udpHistory sync.Map
-	udpCursor  atomic.Uint64
+	tcpEntry, udpEntry entryHistory
+	links              atomic.Pointer[linkReport]
+	udpHistory         sync.Map
+	udpCursor          atomic.Uint64
 	route
 	directState atomic.Pointer[directHealth]
 	penalty     time.Duration
@@ -474,17 +475,17 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 	}
 	_, bytes := r.stats.snapshot(time.Now().Unix())
 	bytes = r.prediction(r.stats.recentPressure(time.Now().Unix(), bytes))
-	ordered, spill := r.choose(bytes)
-	r.distribute(ordered, r.Policy.large(bytes) || spill)
+	plan := r.plan(bytes, false, true)
+	ordered := plan.nodes
 	if f := currentFlow(ctx); f != nil {
-		f.setDecision(r.Policy.large(bytes) || spill, spill)
+		f.setDecision(plan)
 	}
 	if r.Transport == "auto" && len(ordered) > 0 && ordered[0].Type != "tcp" {
 		if r.quicTCP(ctx, local, ordered[0]) {
 			return
 		}
 	}
-	if r.Policy.Download == "bond" && len(ordered) > 0 && ordered[0].Type != "tcp" && r.bond(ctx, local, ordered, r.Policy.large(bytes) || spill) {
+	if r.Policy.Download == "bond" && len(ordered) > 0 && ordered[0].Type != "tcp" && r.bond(ctx, local, ordered, plan.large) {
 		return
 	}
 	for pos, p := range ordered {
@@ -509,7 +510,7 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 			r.pipe(ctx, local, conn, "中转 "+addr, p.meter)
 			return
 		}
-		if p.client.relayTo(ctx, local, r, p.Host, p.meter, r.Policy.large(bytes) || spill) {
+		if p.client.relayTo(ctx, local, r, p.Host, p.meter, plan.large) {
 			return
 		}
 		if ctx.Err() != nil {

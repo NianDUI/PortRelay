@@ -48,27 +48,19 @@ func (r *routeState) report() map[string]any {
 	m := r.stats
 	last, total := m.snapshot(now.Unix())
 	pred := r.prediction(m.recentPressure(now.Unix(), total))
-	order, spill := r.choose(pred)
+	plan := r.plan(pred, !r.tcp(), false)
+	order, spill := plan.nodes, plan.spill
 	next := ""
-	if !r.tcp() {
-		r.rankUDP(order, pred, spill)
-	}
-
 	var candidates []string
 	for _, p := range order {
-		if !r.tcp() && p.Type == "tcp" {
-			continue
-		}
 		candidates = append(candidates, p.Host)
 	}
 	if len(candidates) > 0 {
 		next = candidates[0]
-	} else {
-		next = ""
 	}
-	pref := r.Policy.preference(pred)
+	pin, pref := r.Policy.preferredHost(pred), r.Policy.preference(pred)
 	if spill {
-		pref = r.Policy.Large
+		pin, pref = r.Policy.LargeNode, r.Policy.Large
 	}
 	m.Lock()
 	defer m.Unlock()
@@ -89,9 +81,9 @@ func (r *routeState) report() map[string]any {
 	if health := r.directState.Load(); r.Policy.Direct == "prefer" && !health.ready(now) {
 		retry = int64((health.retryAt.Sub(now) + time.Second - 1) / time.Second)
 	}
-	return map[string]any{"candidates": candidates, "supportsAutoTopology": true, "supportsBulkRoles": true, "supportsBond": true, "holdLeft": max(0, m.holdUntil()-now.Unix()), "last": last, "bytes": total, "next": next, "spill": spill, "preference": pref, "policy": r.Policy,
+	return map[string]any{"selectionReason": plan.reason, "candidates": candidates, "supportsAutoTopology": true, "supportsBulkRoles": true, "supportsBond": true, "holdLeft": max(0, m.holdUntil()-now.Unix()), "last": last, "bytes": total, "next": next, "spill": spill, "preference": pref, "policy": r.Policy,
 		"active": active, "count": count, "summary": summary, "attempts": attempts, "upload": m.upload, "download": m.download,
-		"upRate": up / 2, "downRate": down / 2, "retry": retry, "large": r.Policy.large(pred) || spill, "preferredHost": r.Policy.preferredHost(pred)}
+		"upRate": up / 2, "downRate": down / 2, "retry": retry, "large": r.Policy.large(pred) || spill, "preferredHost": pin}
 }
 
 // Caller holds the route metrics lock. Menu polling never probes interfaces or ranks nodes.

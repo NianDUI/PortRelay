@@ -421,27 +421,34 @@ function meshTraffic(s,key){
  for(const f of s.mesh?.flows||[]){
   if(f.listen!==key||!f.connected||f.end)continue
   count++
-  function record(v){
+  function record(v,reason){
+   if(reason){
+    v.reasons??=[]
+    if(!v.reasons.includes(reason))v.reasons.push(reason)
+   }
    const label=[f.protocol?.toUpperCase(),f.transport].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' / ')
    v.protocols??=[]
    if(label&&!v.protocols.includes(label))v.protocols.push(label)
   }
-  function add(host,via,up,down,bond=false){
+  function add(host,via,up,down,bond=false,side=false){
    const id=meshID(host,via),v=byPath.get(id)||{count:0,up:0,down:0,bond:0,bulk:0,small:0}
    v.count++;v.up+=up||0;v.down+=down||0
    if(bond)v.bond++
    if(f.bulk||f.class?.includes('大流量'))v.bulk++
    else if(f.class==='小流量')v.small++
-   record(v);byPath.set(id,v)
+   record(v,side?'辅助下载':bond&&f.line!=='聚合 '+host?'聚合辅助路径':f.decision)
+   byPath.set(id,v)
   }
   if(f.paths?.length){
    for(const lane of f.paths)if(lane.active)add(lane.host,'',lane.UpRate,lane.DownRate,true)
   }else if(f.line.startsWith('中转 ')){
    const [addr,...rest]=f.line.slice(3).split(' → '),via=rest.join(' → ')
-   add(addr.slice(0,addr.lastIndexOf(':')).replace(/^\[|\]$/g,''),via,f.upRate,f.downRate)
+   const side=f.sideHost?Math.min(f.sideRate||0,f.downRate||0):0
+   if(side||f.sideActive&&f.sideHost)add(f.sideHost,'',0,side,false,true)
+   add(addr.slice(0,addr.lastIndexOf(':')).replace(/^\[|\]$/g,''),via,f.upRate,(f.downRate||0)-side)
   }else if(f.line.includes('直连')){
    const v=direct.get(f.line)||{count:0,up:0,down:0}
-   v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;record(v);direct.set(f.line,v)
+   v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;record(v,f.line==='备用直连'?'主直连未采用':f.rule==='only'?'仅直连':'直连优先');direct.set(f.line,v)
   }
  }
  return {count,byPath,direct}
@@ -585,6 +592,27 @@ function updateMeshReadout(key,at,t,traffic){
 function rateText(key,v,cls=''){
  const value=meshReadout.values.get(key)||v
  return '<span class="'+cls+'" data-rate-key="'+esc(key)+'" title="每 2 秒更新一次平均速率">'+meshRates(value)+'</span>'
+}
+// Compute shares on the same clock as the displayed rates. Filtering or
+// previewing a path must not change the denominator.
+function meshShares(key,traffic){
+ const rates=new Map()
+ let total=0
+ for(const paths of [traffic.byPath,traffic.direct])for(const [id,path] of paths){
+  const v=meshReadout.values.get(key+id)||path
+  const bytes=v.up+v.down
+  rates.set(id,bytes)
+  total+=bytes
+ }
+ return (id,path,label)=>{
+  const rate=rates.get(id)||0
+  const pct=total?rate*100/total:0
+  const share=!total?'空闲':pct>0&&pct<0.1?'<0.1%':pct.toFixed(1)+'%'
+  const reasons=path.reasons||[]
+  const reason=reasons.length>1?'多种策略':reasons[0]||''
+  return '<b>'+esc(label)+'<small class="netWhy" title="'+esc(reasons.join(' / '))+'">'+esc(reason)+'</small></b>'+
+   '<span class="netShare" title="此路径占本映射全部活跃路径上下行合计速率的比例">'+esc(share)+'<i style="width:'+pct+'%"></i></span>'+rateText(key+id,path)
+ }
 }
 function meshDestination(r){
  const address=r.direct||r.alternate
@@ -757,7 +785,7 @@ function drawMesh(s){
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
- const signature=JSON.stringify([s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ const signature=JSON.stringify([s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
  const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
  const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
@@ -772,14 +800,15 @@ function drawMesh(s){
  const active=s.mesh.flows?traffic.count:Object.values(t.active||{}).reduce((a,b)=>a+b,0)
  const title=pick?(pick.count?'使用中':'预览')+' · '+(pick.via?'多跳':pick.bond?'聚合':s.mesh.capabilities[pick.host]?'单跳':'外部 TCP'):'路径概览'
  const heading='<div class="row netHeading"><h3>'+title+'</h3><div class="tools">'+chip('映射 · '+active+' 个连接',active?'blue':'')+rateText(key,{up:t.upRate,down:t.downRate},'chip blue')+'</div></div>'
+ const share=meshShares(key,traffic)
  const live=list.filter(p=>p.count).map(p=>{
   const type=p.bond?'聚合':p.via?'多跳':s.mesh.capabilities[p.host]?'单跳':'外部 TCP'
   const stage=p.bulk&&p.small?'混合':p.bulk?'大流量':p.small?'小流量':p.up||p.down?'传输中':'已连接'
   const mode=esc([type,...(p.protocols||[]),stage].join(' · '))
-  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span><b>'+esc([r.listen,p.host,p.via,r.direct||r.alternate||r.serverRoute||r.name].filter(Boolean).join(' → '))+'</b>'+rateText(key+p.id,p)+'</button>'
+  return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span>'+share(p.id,p,[r.listen,p.host,p.via,r.direct||r.alternate||r.serverRoute||r.name].filter(Boolean).join(' → '))+'</button>'
  })
  if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
-  live.push('<div><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span><b>'+esc(r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</b>'+rateText(key+label,v)+'</div>')
+  live.push('<div><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span>'+share(label,v,r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</div>')
  }
  const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':''
  const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>meshNodes(p).includes(h)))
@@ -794,7 +823,7 @@ function drawMesh(s){
  }).join('')
  patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
- '<p class="netHint">实时流量按映射统计，聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
+ '<p class="netHint">占比按本映射全部活跃路径的上下行合计速率计算，每 2 秒更新。聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
  animateMesh()
 }
@@ -1195,7 +1224,9 @@ function diagnosticText(d){
 }
 function qualitySummary(p,t,s,r){
  if(!p)return ''
- const reason=t.policy?.direct==='only'?'仅直连':[(t.policy?.direct==='prefer'?'直连失败后':'中转'),t.spill?'繁忙分流':t.preference==='bandwidth'?'剩余带宽优先':'低延迟和稳定性优先',t.preferredHost&&t.preferredHost!=='auto'?'指定 '+t.preferredHost:'自动'].join(' · ')
+ const direct=t.policy?.direct==='prefer'?(t.retry>0?'直连冷却 '+t.retry+' 秒':'直连优先，失败后尝试中转'):'中转'
+ const why=t.selectionReason||(t.preference==='bandwidth'?'剩余带宽优先':'低延迟与稳定性优先')
+ const reason=t.policy?.direct==='only'?'仅直连':[direct,t.spill?'负载分流':t.large?'大流量':'小流量',why].join(' · ')
  const order=t.policy?.direct==='only'?'':(t.candidates||[]).join(' › ')
  const history=s.mesh.history?.[p.host]||[], hour=Math.floor(Date.now()/3600000)
  const bars=Array.from({length:24},(_,i)=>{
@@ -1204,7 +1235,7 @@ function qualitySummary(p,t,s,r){
   const text=new Date(k*3600000).getHours()+' 时 · '+(rate==null?'无检测':rate+'% 成功 · '+h.Checks+' 次'+(h.Success?' · '+meshMS(h.MS/h.Success):''))+(h?.Mbps?' · '+mb(h.Mbps):'')
   return '<span title="'+esc(text)+'" aria-label="'+esc(text)+'" style="height:'+Math.max(7,rate||0)+'%;background:'+(rate==null?'currentColor':rate<70?'#dd7454':'#0caa89')+';opacity:'+(rate==null?.2:1)+'"></span>'
  }).join('')
- return '<div class="netFoot">新连接 · '+esc(reason)+' '+esc(order)+'</div><div class="netFoot">'+esc(p.host)+' · 近 24 小时检测成功率 · 灰色为无样本</div><div class="qualityBars">'+bars+'</div><div class="netFoot">'+esc(diagnosticText(s.mesh.diagnostics?.[p.host]))+'</div>'
+ return '<div class="netFoot">新连接预选 · '+esc(reason)+' '+esc(order)+'</div><div class="netFoot">'+esc(p.host)+' · 近 24 小时检测成功率 · 灰色为无样本</div><div class="qualityBars">'+bars+'</div><div class="netFoot">'+esc(diagnosticText(s.mesh.diagnostics?.[p.host]))+'</div>'
 }
 let diagnosticReport=''
 $('runDiagnostic').onclick=async()=>{

@@ -14,6 +14,8 @@ import (
 
 type flowKey struct{}
 type flow struct {
+	plannedLarge                       bool
+	plannedHost                        string
 	packed                             bool
 	saved                              atomic.Int64
 	protocol, transport                string
@@ -25,6 +27,7 @@ type flow struct {
 	paths                              map[string]*pathView
 	downloadStream                     *downloadReader
 	sideBytes                          atomic.Int64
+	prevSide, sideRate                 int64
 	sideHost                           string
 	sideActive                         bool
 	route                              *routeState
@@ -87,15 +90,36 @@ type attempt struct {
 }
 
 func currentFlow(ctx context.Context) *flow { f, _ := ctx.Value(flowKey{}).(*flow); return f }
-func (f *flow) setDecision(large, spill bool) {
+func (f *flow) setDecision(plan entryPlan) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.plannedLarge = plan.large
+	f.plannedHost = ""
+	if len(plan.nodes) > 0 {
+		f.plannedHost = plan.nodes[0].Host
+	}
 	f.decision = "小流量"
-	if large {
+	if plan.large {
 		f.decision = "大流量"
 	}
-	if spill {
+	if plan.spill {
 		f.decision = "节点负载分流"
+	}
+	if plan.reason != "" {
+		f.decision += " · " + plan.reason
+	}
+}
+
+// Called with f.mu held, once the connection is established.
+func (f *flow) confirmEntry() {
+	if f.node == nil || f.route == nil {
+		return
+	}
+	if f.plannedHost != "" && f.plannedHost != f.node.Host {
+		f.decision = "首选入口未采用，改走备用入口"
+	}
+	if f.protocol != "udp" {
+		f.route.recentEntry(false, f.plannedLarge).Store(&entryChoice{f.node, time.Now()})
 	}
 }
 func trace(ctx context.Context, addr string, start time.Time, err error) {
@@ -125,6 +149,7 @@ type flowView struct {
 	MainDownload string     `json:"mainDownload,omitempty"`
 	Paths        []pathView `json:"paths,omitempty"`
 	SideHost     string     `json:"sideHost,omitempty"`
+	SideRate     int64      `json:"sideRate,omitempty"`
 	SideBytes    int64      `json:"sideBytes,omitempty"`
 	SideActive   bool       `json:"sideActive,omitempty"`
 	Class        string     `json:"class,omitempty"`
@@ -154,14 +179,20 @@ func (f *flow) view(done, stopped bool) flowView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
-	up, down := f.upload.Load(), f.download.Load()
+	up, down, side := f.upload.Load(), f.download.Load(), f.sideBytes.Load()
 	if dt := now.Sub(f.prevTime).Seconds(); dt >= 0.5 {
 		f.upRate = int64(float64(up-f.prevUp) / dt)
 		f.downRate = int64(float64(down-f.prevDown) / dt)
+		// Side frames are counted just before delivery to the local socket.
+		// A sample may straddle the write, so never charge more than delivered.
+		delivered := min(side-f.prevSide, down-f.prevDown)
+		f.sideRate = int64(float64(delivered) / dt)
+		f.prevSide += delivered
 		f.prevUp, f.prevDown, f.prevTime = up, down, now
 	}
-	v := flowView{Packed: f.packed, Saved: f.saved.Load(), Protocol: f.protocol, Transport: f.transport, Sent: f.sent.Load(), Received: f.received.Load(), Drops: f.drops.Load(), Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: f.sideBytes.Load(), SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
+	v := flowView{Packed: f.packed, Saved: f.saved.Load(), Protocol: f.protocol, Transport: f.transport, Sent: f.sent.Load(), Received: f.received.Load(), Drops: f.drops.Load(), Paths: f.pathViews(now), SideHost: f.sideHost, SideBytes: side, SideActive: f.sideActive && !done, Class: f.class.level, Threshold: f.class.threshold, ID: f.id, Name: f.name, Listen: f.listen, Source: f.source, Target: f.target, Peer: f.peer, Line: f.label.Load().(string), Rule: f.rule, Decision: f.decision, Start: f.started.UnixMilli(), Connected: f.connected, Seconds: int64(now.Sub(f.started).Seconds()), Upload: up, Download: down, UpRate: f.upRate, DownRate: f.downRate, Status: "active", Attempts: append([]attempt(nil), f.attempts...)}
 	if !done {
+		v.SideRate = f.sideRate
 		v.Bulk = f.bulk.Load()
 		v.MainDownload = f.mainDownload(v.Paths)
 	}

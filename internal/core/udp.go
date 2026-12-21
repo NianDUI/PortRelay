@@ -144,23 +144,13 @@ func (s *udpSession) run(socket *net.UDPConn, base *client) {
 	}
 	_, n := r.stats.snapshot(time.Now().Unix())
 	n = r.prediction(r.stats.recentPressure(time.Now().Unix(), n))
-	ordered, spill := r.choose(n)
-	eligible := ordered[:0]
-	for _, p := range ordered {
-		if p.Type != "tcp" {
-			eligible = append(eligible, p)
-		}
-	}
-	r.distribute(eligible, r.Policy.large(n) || spill)
-	f.setDecision(r.Policy.large(n) || spill, spill)
-	if r.UDPBalance && len(eligible) > 1 && r.Policy.preferredHost(n) == "auto" {
-		r.balanceUDP(eligible)
-	}
-	r.rankUDP(eligible, n, spill)
+	plan := r.plan(n, true, true)
+	eligible := plan.nodes
+	f.setDecision(plan)
 	for idx, p := range eligible {
 		var exits []candidate
 		if r.Policy.Mesh == "adaptive" && p.Control != 0 && len(p.pin) > 0 {
-			exits = r.meshQuery(p.Host, r.Policy.large(n) || spill).Exits
+			exits = r.meshQuery(p.Host, plan.large).Exits
 		}
 		options := r.udpOptions(p.Host, exits)
 		for hop, exit := range options {
@@ -262,6 +252,8 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 			f.target = r.Alternate
 		}
 	}
+	f.confirmEntry()
+	large := f.plannedLarge
 	if f.connected == 0 {
 		f.connected = time.Now().UnixMilli()
 	}
@@ -295,6 +287,7 @@ func (s *udpSession) exchange(socket *net.UDPConn, path udpPath, idle, wait time
 				if path.node != nil {
 					_, via, _ := strings.Cut(path.label, " → ")
 					r.recordUDP(path.node.Host, via, true)
+					r.recentEntry(true, large).Store(&entryChoice{path.node, time.Now()})
 				}
 			}
 			path.SetReadDeadline(time.Now().Add(idle))
