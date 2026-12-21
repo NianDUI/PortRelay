@@ -75,9 +75,11 @@ func (r *remoteControl) expire(now int64) {
 }
 
 // Called with hub lock. Revocation and expiry discard both data and requests.
+const remoteTTL = 100
+
 func (h *syncHub) expireRemote(now int64) {
 	for id, s := range h.remote {
-		if !h.trusted(id) || now-s.snapshot.At >= 100 {
+		if !h.trusted(id) || now-s.snapshot.At >= remoteTTL {
 			delete(h.remote, id)
 			continue
 		}
@@ -129,7 +131,10 @@ func (h *syncHub) remoteOwner(q syncReq, now int64) (syncResp, error) {
 	h.expireRemote(now)
 	s := h.remote[q.ID]
 	if s == nil {
-		return syncResp{}, errors.New("设备未共享运行状态或采样已过期")
+		if last := h.seen[q.ID]; last > 0 && now-last >= remoteTTL {
+			return syncResp{}, fmt.Errorf("运行摘要已过期，设备已 %d 秒未联系主节点。请检查网络和后台运行状态", now-last)
+		}
+		return syncResp{}, errors.New("暂无有效运行摘要。已开启共享的设备将在下次同步时上报")
 	}
 	if q.Op == "remoteAsk" {
 		if !remoteKind(q.Kind) || s.snapshot.Level != "diagnostics" {

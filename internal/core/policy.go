@@ -367,6 +367,9 @@ func (r *routeState) choose(n int64) ([]*pool, bool) {
 			if pin != "auto" && (a.Host == pin || b.Host == pin) {
 				return a.Host == pin && b.Host != pin
 			}
+			if r.Policy.Mode == "learn" && x.degraded != y.degraded {
+				return !x.degraded
+			}
 			if large && a.BulkRole.tier() != b.BulkRole.tier() {
 				return a.BulkRole.tier() < b.BulkRole.tier()
 			}
@@ -396,7 +399,7 @@ func (r *routeState) choose(n int64) ([]*pool, bool) {
 			for end < len(list) {
 				p := list[end]
 				u := loads[p.Host]
-				if p.BulkRole.tier() != first.BulkRole.tier() || (now.Sub(r.stats.failed[p.Host]) < penalty) != failed ||
+				if r.Policy.Mode == "learn" && u.degraded != top.degraded || p.BulkRole.tier() != first.BulkRole.tier() || (now.Sub(r.stats.failed[p.Host]) < penalty) != failed ||
 					(avoidBusy && (u.Busy != top.Busy || u.Forced != top.Forced)) ||
 					u.available() < floor {
 					break

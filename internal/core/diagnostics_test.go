@@ -80,3 +80,57 @@ func TestNeverShareConsole(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestQualityExpiryAndRecovery(t *testing.T) {
+	now := time.Now().Unix()
+	p := &pool{relay: relay{Host: "main", Mbps: 60, BulkRole: roleMain, tuning: defaults}, meter: &capacity{}}
+	other := &pool{relay: relay{Host: "other", Mbps: 10, tuning: defaults}, meter: &capacity{}}
+	r := &routeState{route: route{Policy: policy{tuning: defaults, Traffic: "auto", Threshold: 8, Small: "stable", Large: "bandwidth", LargeNode: "auto"}}, pools: []*pool{p, other}, stats: &metrics{}}
+	m := &manager{path: filepath.Join(t.TempDir(), "client.json"), network: "A", qualityLog: networkLog{}}
+	check := func(want *pool) {
+		t.Helper()
+		got, _ := r.choose(9 << 20)
+		if got[0] != want || len(got) != 2 {
+			t.Fatal(got[0].Host, "want", want.Host)
+		}
+	}
+	failure := observation{Error: "lease timeout"}
+	p.meter.quality(failure)
+	m.noteQuality(p, &failure)
+	check(p)
+	p.meter.quality(failure)
+	m.noteQuality(p, &failure)
+	check(other)
+	r.Policy.LargeNode = p.Host
+	check(p)
+	r.Policy.LargeNode = "auto"
+	fresh := &manager{path: m.path, meters: map[string]*capacity{}}
+	fresh.loadQuality()
+	fresh.network = "A"
+	fresh.restoreQuality()
+	p.meter = fresh.meters[p.Host]
+	check(other)
+	p.meter.add(now, 1024, false)
+	check(p)
+	if !p.usage(now+91).degraded || p.usage(now+610).degraded {
+		t.Fatal("business grace or check expiry")
+	}
+	p.meter.quality(observation{MS: 240})
+	other.meter.quality(observation{MS: 35})
+	if p.usage(now+91).degraded || r.stablePeer(r.pools) != other {
+		t.Fatal("recovery or stable lane selection")
+	}
+	r.Policy.SmallNode = p.Host
+	if r.stablePeer(r.pools) != p {
+		t.Fatal("explicit stable choice")
+	}
+	for _, at := range []int64{0, now - 601, now + 600} {
+		x := fresh.qualityLog["A"][p.Host]
+		x.CheckedAt = at
+		fresh.qualityLog["A"][p.Host] = x
+		fresh.restoreQuality()
+		if b := fresh.meters[p.Host]; b.qualityAt != 0 || b.failRate != 0 || b.checkFailures != 0 {
+			t.Fatal("restored stale check", at)
+		}
+	}
+}

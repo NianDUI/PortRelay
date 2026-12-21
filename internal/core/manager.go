@@ -34,6 +34,7 @@ type manager struct {
 	links             *linkReport
 	lan               localLAN
 	network           string
+	udpGeneration     uint64
 	qualityLog        networkLog
 	diagnosing        bool
 	nextQuality       time.Time

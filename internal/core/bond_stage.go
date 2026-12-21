@@ -87,7 +87,7 @@ func (r *routeState) bondCandidates(primary *pool, peers []*pool, n int) []*pool
 			continue
 		}
 		u := p.usage(time.Now().Unix())
-		if u.Forced || u.Penalty >= .25 || (p.BulkRole.tier() == 1 && u.Limit == 0 && len(list) > 1 && hasMain(rank)) {
+		if (r.Policy.Mode == "learn" && u.degraded) || u.Forced || u.Penalty >= .25 || (p.BulkRole.tier() == 1 && u.Limit == 0 && len(list) > 1 && hasMain(rank)) {
 			continue
 		}
 		list = append(list, p)
@@ -100,12 +100,33 @@ func (r *routeState) stablePeer(peers []*pool) *pool {
 			return p
 		}
 	}
+	if r.Policy.Small == "stable" && r.Policy.Mode == "learn" {
+		// Prefer a measured, available lane after a download. Configuration
+		// order alone says nothing about current latency or reliability.
+		now := time.Now().Unix()
+		best := peers[0]
+		top := best.usage(now)
+		for _, p := range peers[1:] {
+			u := p.usage(now)
+			if u.degraded != top.degraded {
+				if u.degraded {
+					continue
+				}
+			} else if u.Busy != top.Busy {
+				if u.Busy {
+					continue
+				}
+			} else if stability(u) >= stability(top) {
+				continue
+			}
+			best, top = p, u
+		}
+		return best
+	}
 	if r.Policy.Small == "stable" {
 		for _, p := range r.pools {
-			for _, q := range peers {
-				if p == q {
-					return p
-				}
+			if slices.Contains(peers, p) {
+				return p
 			}
 		}
 	}
@@ -121,7 +142,13 @@ type laneResult struct {
 func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h bondHello, first *bondLane, candidates []*pool, boost <-chan struct{}, large bool, extra ...*pool) {
 	r := s.f.route
 	fixed := r.Policy.Traffic == "large"
-	stable := r.stablePeer(candidates)
+	stable := candidates[0]
+	for _, p := range candidates {
+		if p.Host == h.Stable {
+			stable = p
+			break
+		}
+	}
 	primary := candidates[0]
 	active := map[*pool]*bondLane{primary: first}
 	remaining := append([]*pool(nil), candidates...)
@@ -368,7 +395,7 @@ func (r *routeState) betterLane(active map[*pool]*bondLane, peers []*pool, retry
 			continue
 		}
 		u := p.usage(now.Unix())
-		if u.Busy || u.Forced || u.Penalty >= .25 {
+		if (r.Policy.Mode == "learn" && u.degraded) || u.Busy || u.Forced || u.Penalty >= .25 {
 			continue
 		}
 		score := u.available() * r.stats.bondFactor(p.Host, now.Unix())

@@ -583,6 +583,7 @@ func (m *mesh) forward(conn net.Conn, targets map[string]string) {
 	list := m.candidates(q)
 	more := m.extraChains(q)
 	list = append(list, more...)
+	m.preferProvenChain(q, list, len(more), time.Now().Unix())
 	if q.Probe {
 		select {
 		case m.probes <- struct{}{}:

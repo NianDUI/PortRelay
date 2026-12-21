@@ -316,18 +316,24 @@ func (p *pool) learn(sec int64) {
 func (b *capacity) quality(o observation) {
 	b.Lock()
 	defer b.Unlock()
+	now := time.Now().Unix()
+	if now-b.qualityAt >= 600 || now < b.qualityAt {
+		b.checkFailures, b.latency, b.failRate, b.slow = 0, 0, 0, false
+	}
 	b.latencyValid = o.Error == ""
 	b.failRate *= 0.75
 	if o.Error != "" {
 		b.failRate += 0.25
+		b.checkFailures = min(2, b.checkFailures+1)
 	} else {
+		b.checkFailures = 0
 		if b.latency == 0 {
 			b.latency = float64(o.MS)
 		}
 		b.slow = float64(o.MS) > 2*b.latency && o.MS > 100
 		b.latency = b.latency*0.8 + float64(o.MS)*0.2
 	}
-	b.qualityAt = time.Now().Unix()
+	b.qualityAt = now
 }
 
 func (u utilization) available() float64 {
@@ -365,7 +371,7 @@ func (r *routeState) distribute(list []*pool, large bool) {
 	weights := make([]float64, len(list))
 	for i, node := range list {
 		u := node.usage(now.Unix())
-		if u.Busy || u.Forced || u.Penalty >= .25 || u.available() <= 0 {
+		if (r.Policy.Mode == "learn" && u.degraded) || u.Busy || u.Forced || u.Penalty >= .25 || u.available() <= 0 {
 			continue
 		}
 		delay := u.latencyMS

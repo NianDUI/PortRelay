@@ -28,6 +28,7 @@ type lanLink struct {
 	relayed                 atomic.Bool
 	direct                  atomic.Pointer[lanDirect]
 	outbound                chan []byte
+	rebind                  chan struct{}
 }
 
 func (l *lanLink) connect(ctx context.Context) (net.Conn, error) {
@@ -55,7 +56,34 @@ func (l *lanLink) run(ctx context.Context) {
 	stop := context.AfterFunc(ctx, func() { l.socket.Close() })
 	defer stop()
 	go l.readWire(ctx)
-	go l.discover(ctx)
+	// Keep WireGuard and its loopback endpoint alive while replacing
+	// sockets bound to the previous network. Join both workers before
+	// starting the next pair so old cleanup cannot clear the new state.
+	for ctx.Err() == nil {
+		active, cancel := context.WithCancel(ctx)
+		done := make(chan struct{}, 2)
+		go func() { l.discover(active); done <- struct{}{} }()
+		go func() { l.relayLoop(active); done <- struct{}{} }()
+		select {
+		case <-ctx.Done():
+		case <-l.rebind:
+		}
+		cancel()
+		<-done
+		<-done
+	}
+}
+
+func (l *localLAN) networkChanged() {
+	for _, link := range l.links {
+		select {
+		case link.rebind <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (l *lanLink) relayLoop(ctx context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		c, err := l.connect(ctx)
@@ -113,6 +141,8 @@ func (l *lanLink) readWire(ctx context.Context) {
 	}
 }
 func (l *lanLink) pump(ctx context.Context, c net.Conn) {
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -204,7 +234,7 @@ func (m *manager) linkConfig(c lan.Config) (lan.Config, error) {
 			return c, err
 		}
 		c.Peers[i].Endpoint = socket.LocalAddr().String()
-		m.lan.links[v.IP] = &lanLink{local: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(c.Listen)}, socket: socket, peer: id, cert: cert, node: local.Nodes[0], outbound: make(chan []byte, 64)}
+		m.lan.links[v.IP] = &lanLink{local: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(c.Listen)}, socket: socket, peer: id, cert: cert, node: local.Nodes[0], outbound: make(chan []byte, 64), rebind: make(chan struct{}, 1)}
 	}
 	return c, nil
 }

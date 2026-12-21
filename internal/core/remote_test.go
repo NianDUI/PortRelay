@@ -48,6 +48,7 @@ func TestRemoteDataScope(t *testing.T) {
 		t.Fatalf("unexpected summary %s", data)
 	}
 	h := &syncHub{data: registry{Nodes: []syncNode{{}}, Devices: map[string]device{"member": {}}}}
+	h.seen = map[string]int64{"member": 100}
 	h.receiveStatus("member", &remoteSnapshot{Level: "status"}, 100)
 	if _, err = h.remoteOwner(syncReq{ID: "member", Op: "remoteAsk", Kind: "speed"}, 110); err == nil {
 		t.Fatal("read only accepted speed test")
@@ -55,7 +56,7 @@ func TestRemoteDataScope(t *testing.T) {
 	if _, err = h.remoteOwner(syncReq{ID: "member", Op: "remoteView"}, 199); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.remoteOwner(syncReq{ID: "member", Op: "remoteView"}, 200); err == nil || len(h.remote) > 0 {
+	if _, err = h.remoteOwner(syncReq{ID: "member", Op: "remoteView"}, 200); err == nil || !strings.Contains(err.Error(), "100 秒") || len(h.remote) > 0 {
 		t.Fatal("expired snapshot retained")
 	}
 }

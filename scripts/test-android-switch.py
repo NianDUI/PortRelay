@@ -26,10 +26,12 @@ class TCP(socketserver.BaseRequestHandler):
 class UDP(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
+        if len(data) == 800:
+            self.server.last_packet = data
         sock.sendto(data, self.client_address)
 
 
-def check(adb, tcp):
+def check(adb, tcp, udp):
     web = int(adb("forward", "tcp:0", "tcp:16380"))
     local = int(adb("forward", "tcp:0", "tcp:63821"))
 
@@ -66,6 +68,9 @@ def check(adb, tcp):
     target = f"10.0.2.2:{tcp.server_address[1]}"
     cfg["routes"] = [dict(name="switch", protocol="both", listen="127.0.0.1:63821", direct=target)]
     api(cfg)
+    # Reuse the client endpoint throughout. A new random source port on
+    # each handover would sidestep a stale UDP association.
+    udp_port = 28173
     for want in ["eth0", "wlan0", "eth0", "wlan0"]:
         preferred, other = ("wifi", "data") if want == "wlan0" else ("data", "wifi")
         adb("shell", "svc", preferred, "enable")
@@ -100,8 +105,10 @@ def check(adb, tcp):
             raise RuntimeError("Emulator route or direct UDP unavailable", want, previous)
         source = adb("shell", "ip", "-o", "-4", "addr", "show", "dev", want).split(" inet ")[1].split("/")[0]
         token = secrets.token_hex(400)
-        if adb("shell", f"printf {token} | toybox nc -4 -u -w 4 -q 2 127.0.0.1 63821") != token:
-            raise RuntimeError("UDP echo failed", want)
+        if adb("shell", f"printf {token} | toybox nc -4 -u -p {udp_port} -w 4 -q 2 127.0.0.1 63821") != token:
+            arrived = getattr(udp, "last_packet", None) == token.encode()
+            raise RuntimeError("UDP echo failed", want, "arrived at host", arrived,
+                               "current interface", api()["interfaces"].get(target))
         with socket.create_connection(("127.0.0.1", local), timeout=6) as sock:
             payload = os.urandom(16384)
             sock.sendall(payload)
@@ -164,7 +171,7 @@ def run(home):
                     service.daemon_threads = True
                     threading.Thread(target=service.serve_forever, daemon=True).start()
                 try:
-                    check(adb, tcp)
+                    check(adb, tcp, udp)
                 finally:
                     tcp.shutdown()
                     udp.shutdown()

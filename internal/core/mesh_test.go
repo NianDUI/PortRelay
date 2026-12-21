@@ -294,6 +294,32 @@ func TestMeshFallback(t *testing.T) {
 			if _, err = io.ReadFull(c, got); err != nil || !bytes.Equal(got, payload) {
 				t.Fatalf("four-hop echo: %v", err)
 			}
+			// A fresh request must not spend the budget on the known failed
+			// routes again. Re-sign each grant, leaving the first stream open.
+			for i := range x.Chains {
+				path := &x.Chains[i]
+				rand.Read(path.Nonce[:])
+				path.Signature = ed25519.Sign(key, path.message(x))
+			}
+			next, err := tls.Dial("tcp", entry.Addr().String(), conf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			next.SetDeadline(time.Now().Add(7 * time.Second))
+			var reused meshReply
+			if err = sendFrame(next, x); err == nil {
+				err = readFrame(next, &reused)
+			}
+			if err != nil || reused.Error != "" || len(reused.Paths) != 1 || reused.Via != four.Via {
+				t.Fatalf("second request did not reuse the healthy path: %v %+v", err, reused)
+			}
+			if _, err = next.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = io.ReadFull(next, got); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("repeat four-hop echo: %v", err)
+			}
 		}
 		t.Run("BrokenMiddleHop", func(t *testing.T) { testBrokenLink(t, 1) })
 		t.Run("BrokenFirstHop", func(t *testing.T) { testBrokenLink(t, 0) })
@@ -873,4 +899,52 @@ func TestMeshProgressWindow(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPreferProvenChain(t *testing.T) {
+	const now = int64(1700000000)
+	const via = "b → c"
+	m := &mesh{paths: map[string]map[string]*pathStat{}}
+	q := meshRequest{Route: "echo"}
+	direct, chain := m.stat("echo", ""), m.stat("echo", via)
+	check := func(want string) {
+		t.Helper()
+		list := []meshExit{{}, {host: via, chain: &meshChain{IDs: []string{"a", "b", "c"}}}}
+		m.preferProvenChain(q, list, 1, now)
+		if list[0].host != want || list[0].host == list[1].host {
+			t.Fatalf("order: %q %q, want %q first", list[0].host, list[1].host, want)
+		}
+	}
+	direct.At, direct.Error = now, "timeout"
+	check("")
+	chain.At, chain.Success, chain.MS = now, now, 220
+	check(via)
+	q.Probe = true
+	check("")
+	q.Probe = false
+	chain.Success = now - 90
+	check("")
+	chain.Success = now
+	chain.Error = "timeout"
+	check("")
+	chain.Error = ""
+	direct.At = now - runningRules.Load().CooldownSeconds
+	check("")
+	direct.Error, direct.Success, direct.At, direct.MS = "", now, now, 30
+	direct.Mbps, direct.SpeedAt = 3, now
+	chain.Mbps, chain.SpeedAt = 12, now
+	check("")
+	q.Large = true
+	check(via)
+	chain.Active = 3
+	check("")
+	chain.Active = 0
+	chain.SpeedIncomplete = true
+	check("")
+	chain.SpeedIncomplete = false
+	q.Download = "parallel"
+	check("")
+	q.Download = ""
+	chain.SpeedAt = now - 3601
+	check("")
 }

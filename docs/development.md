@@ -77,7 +77,7 @@ git push origin refs/tags/v1.1.13
 
 在 Apple Silicon Mac 上安装 Android SDK 的 emulator、platform-tools 和 `system-images;android-31;google_apis;arm64-v8a`。如 SDK 位于非默认目录，设置 `ANDROID_HOME`。构建 APK 后在仓库根目录运行 `python3 scripts/test-android-switch.py`。
 
-脚本使用空白临时 AVD，要求模拟器端口 5584 空闲。启动后核对随机生成的 AVD 名，再安装 `dist/PortRelay-android-arm64.apk`。目标为模拟器的宿主机别名，宿主机只在回环地址提供临时 TCP 和 UDP 回显。脚本在临时模拟器上交替启用数据网络、Wi-Fi、数据网络、Wi-Fi。每轮先确认出口稳定并连续两次直接收发 UDP，再经过应用验证新建连接。每次切换都核对核心 PID、界面返回的出口、TCP 源地址和两种协议的回显内容。
+脚本使用空白临时 AVD，要求模拟器端口 5584 空闲。启动后核对随机生成的 AVD 名，再安装 `dist/PortRelay-android-arm64.apk`。目标为模拟器的宿主机别名，宿主机只在回环地址提供临时 TCP 和 UDP 回显。脚本在临时模拟器上交替启用数据网络、Wi-Fi、数据网络、Wi-Fi。每轮先确认出口稳定并连续两次直接收发 UDP，再经过应用验证新建 TCP 连接和固定源端口的 UDP 回显。若 UDP 验证失败，脚本区分宿主机是否收到报文，不重试业务请求。每次切换都核对核心 PID、界面返回的出口、TCP 源地址和两种协议的回显内容。
 
 模拟器中的 `eth0` 是模拟网络。移动运营商切换、已有连接存续和真机耗电需单独验证。
 

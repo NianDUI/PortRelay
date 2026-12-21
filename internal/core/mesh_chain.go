@@ -183,6 +183,57 @@ func (m *mesh) extraChains(q meshRequest) []meshExit {
 	return []meshExit{best, other}
 }
 
+// Promote at most one already authorized chain. Never use historical
+// addresses to recreate a route or change probe order. A cold chain
+// is still available at the end of the normal fallback list.
+func (m *mesh) preferProvenChain(q meshRequest, list []meshExit, extra int, now int64) {
+	if extra == 0 || q.Probe {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stats := m.paths[q.Route]
+	rules := runningRules.Load()
+	short := len(list) - extra
+	best, pos := -1, short
+	var score float64
+	for i := short; i < len(list); i++ {
+		p := stats[list[i].host]
+		if p == nil || p.Error != "" || p.Success <= 0 || p.Success > now || now-p.Success >= 90 {
+			continue
+		}
+		cost := p.cost(now, q.Large) + float64(len(list[i].chain.IDs)-2)*rules.HopCost
+		slot := short
+		for slot > 0 {
+			prev := stats[list[slot-1].host]
+			if prev == nil {
+				break
+			}
+			if prev.Error != "" && prev.At <= now && now-prev.At < rules.CooldownSeconds {
+				slot--
+				continue
+			}
+			// Keep aggregation on a usable local exit. For bulk transfers
+			// require both measured spare capacity and a clear score win.
+			if !q.Large || q.Download != "" || prev.Error != "" || prev.Success <= 0 || prev.Success > now || now-prev.Success >= 90 ||
+				prev.SpeedIncomplete || p.SpeedIncomplete || prev.capacity(now) <= 0 ||
+				p.capacity(now)/float64(1+p.Active) < 1.25*prev.capacity(now)/float64(1+prev.Active) ||
+				cost >= .9*prev.cost(now, true) {
+				break
+			}
+			slot--
+		}
+		if slot < pos || slot == pos && best >= 0 && cost < score {
+			best, pos, score = i, slot, cost
+		}
+	}
+	if best >= 0 {
+		e := list[best]
+		copy(list[pos+1:best+1], list[pos:best])
+		list[pos] = e
+	}
+}
+
 // Intermediates only contact the next registered identity in a signed path.
 // Every hop has to configure the same target locally, including the exit.
 func (m *mesh) chainTerminal(conn *tls.Conn, prev []byte, q meshRequest, targets map[string]string, c *config, cfg *tls.Config) {

@@ -30,6 +30,8 @@ type capacity struct {
 	sample                     measurement
 	peak, latency, failRate    float64
 	peakAt, lastTry, qualityAt int64
+	lastReceive                int64
+	checkFailures              int
 	slow                       bool
 	latencyValid               bool
 }
@@ -38,6 +40,7 @@ type utilization struct {
 	Peak       float64                    `json:"peak,omitempty"`
 	PeakAt     int64                      `json:"peakAt,omitempty"`
 	latencyMS  float64
+	degraded   bool
 	measurement
 	TotalUp   int64   `json:"totalUp"`
 	TotalDown int64   `json:"totalDown"`
@@ -66,6 +69,9 @@ func (b *capacity) add(sec int64, n int, up bool) {
 		b.totalUp += int64(n)
 	} else {
 		b.totalDown += int64(n)
+		if n > 0 {
+			b.lastReceive = max(b.lastReceive, sec)
+		}
 	}
 }
 
@@ -107,6 +113,10 @@ func (p *pool) usage(now int64) utilization {
 			}
 		}
 	}
+	// A fresh business reply outweighs failed background lease probes.
+	// Deprioritize only; keep the node as a fallback.
+	u.degraded = t.Mode == "learn" && b.checkFailures >= 2 && now >= b.qualityAt &&
+		now-b.qualityAt < 600 && now-b.lastReceive >= 90
 	if t.Mode != "off" {
 		if now-b.qualityAt < 600 && (p.Mbps == 0 || b.failRate > .4) {
 			u.Penalty = max(u.Penalty, b.failRate)

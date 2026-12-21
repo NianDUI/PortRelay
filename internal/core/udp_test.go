@@ -532,3 +532,36 @@ func TestNativeDatagrams(t *testing.T) {
 		}
 	}
 }
+
+func TestSameUDPSourceAfterNetworkChange(t *testing.T) {
+	m, addr := testManager(t, testKeys(t), route{Name: "switch", Protocol: "both", Direct: dualEcho(t)})
+	u, c := testConn(t, "udp", addr), testConn(t, "tcp", addr)
+	assertPacket(t, u, []byte("before-udp"))
+	assertPacket(t, c, []byte("before-tcp"))
+	m.Lock()
+	old := m.entries[addr].packets
+	var id string
+	for key, f := range m.flows {
+		if f.protocol == "udp" {
+			id = key
+		}
+	}
+	initial := m.network
+	m.switchNetwork("second-network")
+	m.switchNetwork(initial)
+	keep := m.entries[addr].packets == old
+	m.Unlock()
+	if id == "" || !keep {
+		t.Fatal("missing UDP association or listener replaced")
+	}
+	assertPacket(t, u, []byte("after-udp"))
+	assertPacket(t, c, []byte("after-tcp"))
+	m.Lock()
+	defer m.Unlock()
+	for key, f := range m.flows {
+		if key != id && f.protocol == "udp" && f.source == u.LocalAddr().String() {
+			return
+		}
+	}
+	t.Fatal("same client did not get a new association")
+}

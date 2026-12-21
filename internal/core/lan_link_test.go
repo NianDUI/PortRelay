@@ -330,6 +330,24 @@ func TestLANAssistedTransport(t *testing.T) {
 	// backup was still down while we checked the repaired relay.
 	waitFor("discovery on backup", 30*time.Second, func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
 	checkDirect("direct-after-total-loss")
+	// A network notification must interrupt the old transports, even
+	// before TCP keepalive or QUIC idle timeouts have elapsed.
+	oldDirect := clientLink.direct.Load()
+	originalSocket := clientLink.socket
+	c.lan.networkChanged()
+	select {
+	case <-fresh.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("network change retained stale relay")
+	}
+	waitFor("network change", 20*time.Second, func(l *lanLink) bool {
+		d := l.direct.Load()
+		return l.relayed.Load() && d != nil && d != oldDirect && d.ready()
+	})
+	if clientLink.socket != originalSocket {
+		t.Fatal("loopback listener replaced")
+	}
+	checkDirect("after-network-change")
 	// Now stop both transports and discovery.
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
 		if d := link.direct.Load(); d != nil {

@@ -27,9 +27,11 @@ type hourly struct {
 	Mbps            float64
 }
 type profileQuality struct {
-	History [24]hourly
-	Speed   measurement
-	Probe   diagnostic
+	CheckedAt     int64 `json:",omitempty"`
+	CheckFailures int   `json:",omitempty"`
+	History       [24]hourly
+	Speed         measurement
+	Probe         diagnostic
 }
 type networkLog map[string]map[string]profileQuality
 
@@ -74,20 +76,21 @@ func (m *manager) restoreQuality() {
 	now := time.Now().Unix()
 	for host, s := range m.qualityLog[m.network] {
 		b := &capacity{sample: s.Speed, probe: s.Probe}
-		for _, h := range s.History {
-			if h.Checks > 0 && h.Hour >= now/3600-1 && h.Hour*3600 >= b.qualityAt {
-				b.latencyValid = false
-				b.latency = 0
-				b.qualityAt = h.Hour * 3600
+		// Hourly totals are useful for display but cannot establish freshness
+		// on their own. Older files without CheckedAt await a new check.
+		if s.CheckedAt > 0 && now >= s.CheckedAt && now-s.CheckedAt < 600 {
+			for _, h := range s.History {
+				if h.Checks <= 0 || h.Hour != s.CheckedAt/3600 || h.Success < 0 || h.Success > h.Checks {
+					continue
+				}
+				b.qualityAt = s.CheckedAt
+				b.checkFailures = s.CheckFailures
 				b.failRate = 1 - float64(h.Success)/float64(h.Checks)
 				if h.Success > 0 {
-					b.latencyValid = true
+					b.latencyValid = b.checkFailures == 0
 					b.latency = float64(h.MS) / float64(h.Success)
 				}
 			}
-		}
-		if b.qualityAt > 0 {
-			b.qualityAt = now
 		}
 		m.meters[host] = b
 	}
@@ -98,7 +101,8 @@ func (m *manager) noteQuality(p *pool, ob *observation) {
 	if m.qualityLog == nil {
 		return
 	}
-	now := time.Now().Unix() / 3600
+	sec := time.Now().Unix()
+	now := sec / 3600
 	if m.qualityLog[m.network] == nil {
 		if len(m.qualityLog) >= 8 {
 			var victim string
@@ -125,6 +129,7 @@ func (m *manager) noteQuality(p *pool, ob *observation) {
 		*h = hourly{Hour: now}
 	}
 	if ob != nil {
+		x.CheckedAt = sec
 		h.Checks++
 		if ob.Error == "" {
 			h.Success++
@@ -132,6 +137,9 @@ func (m *manager) noteQuality(p *pool, ob *observation) {
 		}
 	}
 	p.meter.Lock()
+	if ob != nil {
+		x.CheckFailures = p.meter.checkFailures
+	}
 	x.Speed = p.meter.sample
 	x.Probe = p.meter.probe
 	p.meter.Unlock()
@@ -157,6 +165,10 @@ func (m *manager) switchNetwork(id string) {
 		m.warning = err.Error()
 		return
 	}
+	// Leave pending replies intact. The next datagram from each client
+	// replaces its upstream, even if the network switched A -> B -> A.
+	m.udpGeneration++
+	m.lan.networkChanged()
 	for _, e := range m.entries {
 		s := e.state.stats
 		s.Lock()

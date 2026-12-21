@@ -17,11 +17,12 @@ const (
 )
 
 type udpSession struct {
-	ctx    context.Context
-	flow   *flow
-	peer   netip.AddrPort
-	queue  chan []byte
-	queued *atomic.Int64
+	generation uint64
+	ctx        context.Context
+	flow       *flow
+	peer       netip.AddrPort
+	queue      chan []byte
+	queued     *atomic.Int64
 }
 
 func (m *manager) acceptUDP(socket *net.UDPConn, listen string) {
@@ -50,13 +51,16 @@ func (m *manager) acceptUDP(socket *net.UDPConn, listen string) {
 			return
 		}
 		s := sessions[peer]
+		if s != nil && s.generation != m.udpGeneration {
+			s.flow.cancel()
+		}
 		if s == nil || s.ctx.Err() != nil {
 			if s == nil && (len(sessions) >= udpSessionLimit || queued.Load()+int64(n) > udpQueueLimit) {
 				m.Unlock()
 				continue
 			}
 			ctx, finish := m.trackSource(m.sessions, peer.String(), "udp", entry.state)
-			s = &udpSession{ctx: ctx, flow: currentFlow(ctx), peer: peer, queue: make(chan []byte, 16), queued: &queued}
+			s = &udpSession{generation: m.udpGeneration, ctx: ctx, flow: currentFlow(ctx), peer: peer, queue: make(chan []byte, 16), queued: &queued}
 			sessions[peer] = s
 			base := m.base
 			business.Add(1)
