@@ -104,6 +104,16 @@ async function main(){
   await p.click('nav button[data-view="utilities"]')
   await p.click('#lanOpen')
   await p.waitForFunction(()=>document.querySelector('#lanKey').value.length===44)
+  const probe=await p.evaluate(async()=>{
+   const r=await fetch('/api/lan?preflight=1',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
+   return [r.status,await r.text()]
+  })
+  assert([200,409].includes(probe[0]))
+  if(probe[0]===200)assert.deepEqual(JSON.parse(probe[1]).checked,['10.91.1.1'])
+  else assert(probe[1].includes('本机端口'))
+  await p.check('#lanAutoDiscover')
+  await p.waitForFunction(()=>$('lanMessage').textContent.includes('发现 0 台设备'))
+  await p.uncheck('#lanAutoDiscover')
   // Exercise native-shell visibility only. Never launch a system helper.
   assert.deepEqual(await p.evaluate(()=>{
    const states=[]

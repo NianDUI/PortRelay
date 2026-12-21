@@ -103,10 +103,29 @@ type lanDirect struct {
 	transport *quic.Transport
 	addr      *net.UDPAddr
 	last      atomic.Int64
+	rttMicros atomic.Int64
+	misses    atomic.Uint32
 }
 
 func (d *lanDirect) ready() bool {
 	return time.Since(time.Unix(0, d.last.Load())) < 12*time.Second
+}
+func (d *lanDirect) missed(previous int64, paired bool) {
+	if previous == 0 || d.last.Load() != previous {
+		return
+	}
+	// Avoid declaring a path dead on a single slow reply. A paired relay
+	// allows earlier fallback; otherwise keep the original 12s grace period.
+	if d.misses.Add(1) >= 2 && paired {
+		d.last.CompareAndSwap(previous, 0)
+	}
+}
+func (d *lanDirect) confirmed(previous int64, sent, now time.Time) {
+	if !d.last.CompareAndSwap(previous, now.UnixNano()) {
+		return
+	}
+	d.misses.Store(0)
+	d.rttMicros.Store(max(1, now.Sub(sent).Microseconds()))
 }
 func (d *lanDirect) send(b []byte) bool {
 	if !d.ready() {
@@ -217,27 +236,32 @@ func (l *lanLink) directPackets(ctx context.Context, t *quic.Transport) {
 		d := l.direct.Load()
 		interval := time.Second
 		var previous int64
+		var sent time.Time
 		var probe [17]byte
 		if d != nil {
 			previous = d.last.Load()
-			if d.ready() {
+			if d.ready() && d.misses.Load() == 0 {
 				interval = 4 * time.Second
 			}
 			if _, err := rand.Read(probe[1:]); err != nil {
 				return
 			}
 			probe[0] = 0x1a
+			sent = time.Now()
 			t.WriteTo(probe[:], d.addr)
 		}
 		wait, cancel := context.WithTimeout(ctx, interval)
-		err := l.readDirect(wait, t, d, probe, previous)
+		err := l.readDirect(wait, t, d, probe, previous, sent)
 		cancel()
+		if err == context.DeadlineExceeded && d != nil {
+			d.missed(previous, l.relayed.Load())
+		}
 		if err != context.DeadlineExceeded {
 			return
 		}
 	}
 }
-func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *lanDirect, probe [17]byte, previous int64) error {
+func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *lanDirect, probe [17]byte, previous int64, sent time.Time) error {
 	var packet [1501]byte
 	for {
 		n, from, err := t.ReadNonQUICPacket(wait, packet[:])
@@ -255,7 +279,7 @@ func (l *lanLink) readDirect(wait context.Context, t *quic.Transport, pending *l
 				t.WriteTo(packet[:n], d.addr)
 			} else if packet[0] == 0x1b && pending == d && bytes.Equal(packet[1:n], probe[1:]) {
 				// A reply to a challenge sent before a fallback is stale.
-				d.last.CompareAndSwap(previous, time.Now().UnixNano())
+				d.confirmed(previous, sent, time.Now())
 				pending = nil
 			}
 			continue

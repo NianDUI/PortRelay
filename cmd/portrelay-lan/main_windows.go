@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"portrelay/internal/lancheck"
 	"strconv"
 	"strings"
 	"time"
@@ -60,43 +62,7 @@ func checkRoutes(p winlan.Plan) error {
 		return e
 	}
 	addresses := append(peers, p.Local)
-	table, e := winipcfg.GetIPForwardTable2(windows.AF_INET)
-	if e != nil {
-		return e
-	}
-	for _, row := range table {
-		prefix := row.DestinationPrefix.Prefix()
-		if !prefix.IsValid() {
-			return errors.New("无效的系统路由")
-		}
-		if prefix.Bits() == 0 {
-			nic, err := row.InterfaceLUID.Interface()
-			if err != nil {
-				return err
-			}
-			if nic.Type == winipcfg.IfTypeTunnel || nic.Type == winipcfg.IfTypePPP || nic.Type == winipcfg.IfTypePropVirtual {
-				return errors.New("已有虚拟默认路由，保留现有 VPN")
-			}
-			continue
-		}
-		for _, ip := range addresses {
-			if prefix.Contains(ip) {
-				return fmt.Errorf("地址 %s 与路由 %s 冲突", ip, prefix)
-			}
-		}
-	}
-	ips, e := winipcfg.GetUnicastIPAddressTable(windows.AF_INET)
-	if e != nil {
-		return e
-	}
-	for _, row := range ips {
-		for _, ip := range addresses {
-			if row.Address.Addr() == ip {
-				return fmt.Errorf("地址 %s 已在使用", ip)
-			}
-		}
-	}
-	return nil
+	return lancheck.Check(context.Background(), addresses)
 }
 
 func openAdapter(p winlan.Plan) (tun.Device, error) {

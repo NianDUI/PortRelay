@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"portrelay/internal/lan"
+	"portrelay/internal/lancheck"
 	"strconv"
 	"time"
 )
@@ -91,6 +93,10 @@ func (m *manager) startLAN() error {
 	return e
 }
 func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("preflight") == "1" {
+		m.checkLANRoutes(w, r)
+		return
+	}
 	m.Lock()
 	defer m.Unlock()
 	if r.URL.Query().Get("detach") == "1" {
@@ -155,7 +161,7 @@ func (m *manager) lanAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"config": m.lan.cfg, "active": m.lan.active != nil, "systemPID": os.Getpid(), "systemPlatform": m.lan.platform, "systemHelper": m.lan.helperReady, "systemActive": m.lan.active != nil && m.lan.active.InterfaceDone() != nil, "systemReady": m.lan.systemReady(), "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
+	json.NewEncoder(w).Encode(map[string]any{"canCheckRoutes": true, "config": m.lan.cfg, "active": m.lan.active != nil, "systemPID": os.Getpid(), "systemPlatform": m.lan.platform, "systemHelper": m.lan.helperReady, "systemActive": m.lan.active != nil && m.lan.active.InterfaceDone() != nil, "systemReady": m.lan.systemReady(), "allowed": len(m.lan.effective.Ports), "links": m.lan.linkStatus(), "publicKey": lan.Public(k), "error": m.lan.lastError})
 }
 
 type managedFile struct{ ManagedConfig *lan.Config }
@@ -184,4 +190,51 @@ func (l *localLAN) systemReady() bool {
 		}
 	}
 	return false
+}
+
+// This read-only preview checks the saved plan, never addresses from a browser.
+// The privileged helper repeats all checks before creating an interface.
+func (m *manager) checkLANRoutes(w http.ResponseWriter, r *http.Request) {
+	m.Lock()
+	cfg := m.lan.effective
+	if !m.lan.systemReady() {
+		cfg = m.lan.cfg
+	}
+	attached := m.lan.active != nil && m.lan.active.InterfaceDone() != nil
+	m.Unlock()
+	if attached {
+		http.Error(w, "系统网卡已连接", 409)
+		return
+	}
+	ips := []netip.Addr{}
+	seen := map[netip.Addr]bool{}
+	add := func(raw string) {
+		ip, e := netip.ParseAddr(raw)
+		if e == nil && ip.Is4() && ip.IsPrivate() && !seen[ip] {
+			seen[ip] = true
+			ips = append(ips, ip)
+		}
+	}
+	if cfg.IP == "" {
+		add("10.91.1.1")
+	} else {
+		add(cfg.IP)
+	}
+	for _, port := range cfg.Ports {
+		if !port.Share {
+			add(port.Peer)
+		}
+	}
+	if len(ips) == 0 {
+		http.Error(w, "没有可检查的虚拟 IPv4 地址", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := lancheck.Check(ctx, ips); err != nil {
+		http.Error(w, err.Error()+"。可继续通过本机端口访问。", 409)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"checked": ips})
 }

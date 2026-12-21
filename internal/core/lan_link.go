@@ -250,6 +250,9 @@ func (l *localLAN) stopLinks() {
 }
 
 type lanLinkView struct {
+	RTT           float64 `json:",omitempty"`
+	RelayReady    bool
+	Misses        uint32 `json:",omitempty"`
 	Status        string
 	Direct, Relay uint64
 }
@@ -257,14 +260,18 @@ type lanLinkView struct {
 func (l *localLAN) linkStatus() map[string]lanLinkView {
 	out := map[string]lanLinkView{}
 	for ip, v := range l.links {
-		status := "等待对端"
-		if v.relayed.Load() {
-			status = "加密中转"
+		row := lanLinkView{Status: "等待对端", Direct: v.directBytes.Load(), Relay: v.relayBytes.Load(), RelayReady: v.relayed.Load()}
+		if row.RelayReady {
+			row.Status = "加密中转"
 		}
-		if d := v.direct.Load(); d != nil && d.ready() {
-			status = "P2P 直连"
+		if d := v.direct.Load(); d != nil {
+			row.Misses = d.misses.Load()
+			if d.ready() {
+				row.Status = "P2P 直连"
+				row.RTT = float64(d.rttMicros.Load()) / 1000
+			}
 		}
-		out[ip] = lanLinkView{status, v.directBytes.Load(), v.relayBytes.Load()}
+		out[ip] = row
 	}
 	return out
 }

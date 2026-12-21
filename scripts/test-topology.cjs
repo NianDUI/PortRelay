@@ -154,6 +154,18 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
    meshReadout=null;drawMesh(state)
   })
   assert.deepEqual((await shares.allTextContents()).sort(),['30.0%','70.0%'])
+  await p.evaluate(()=>{
+   meshPick=meshID('192.0.2.2','');pathHistory=null
+   state.sampleAt=100000
+   for(let i=0;i<34;i++){drawMesh(state);state.sampleAt+=2000}
+  })
+  assert(await p.locator('.pathTrend svg').isVisible())
+  assert(await p.evaluate(()=>{
+   const a=pathHistory.paths.get(meshID('192.0.2.2',''))
+   return a.length===31 && Math.abs(a.at(-1).down-200*8e-6)<1e-9 && document.documentElement.scrollWidth<=innerWidth
+  }))
+  await p.evaluate(()=>{state.pid=Number(state.pid||0)+1;drawMesh(state)})
+  assert(await p.evaluate(()=>[...pathHistory.paths.values()].every(a=>a.length===1)))
   assert((await p.locator('.netLive').innerText()).includes('辅助下载'))
  }
  assert.deepEqual(errors,[])

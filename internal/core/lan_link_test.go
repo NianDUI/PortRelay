@@ -425,3 +425,33 @@ func TestLANAssistedTransport(t *testing.T) {
 	must(err)
 	wait("relay not closed", func(l *lanLink) bool { return !l.relayed.Load() })
 }
+
+func TestDirectFallbackWindow(t *testing.T) {
+	var d lanDirect
+	now := time.Now()
+	d.confirmed(0, now.Add(-25*time.Millisecond), now)
+	last := now.UnixNano()
+	if d.rttMicros.Load() != 25000 || !d.ready() {
+		t.Fatal("missing RTT")
+	}
+	d.missed(last, true)
+	if !d.ready() {
+		t.Fatal("single loss forced relay")
+	}
+	d.missed(last, false)
+	if !d.ready() {
+		t.Fatal("early fallback without a relay")
+	}
+	d.missed(last, true)
+	if d.ready() {
+		t.Fatal("missed fallback")
+	}
+	d.confirmed(last, now, now.Add(time.Millisecond))
+	if d.ready() {
+		t.Fatal("stale probe restored direct")
+	}
+	d.confirmed(0, now, now.Add(time.Millisecond))
+	if !d.ready() || d.misses.Load() != 0 {
+		t.Fatal("fresh probe failed to restore direct")
+	}
+}

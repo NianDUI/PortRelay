@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"portrelay/internal/lancheck"
 	"strconv"
 	"strings"
 	"time"
@@ -61,23 +62,7 @@ func system(path string, args ...string) (string, error) {
 	}
 	return string(b), nil
 }
-func checkRoute(run runner, ip netip.Addr) error {
-	out, e := run("/sbin/route", "-n", "get", ip.String())
-	if e != nil {
-		return e
-	}
-	fields := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(line, ":"); ok {
-			fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	iface := fields["interface"]
-	if fields["destination"] != "default" || iface == "" || strings.HasPrefix(iface, "utun") || strings.HasPrefix(iface, "ppp") || strings.HasPrefix(iface, "ipsec") || strings.HasPrefix(iface, "tun") {
-		return fmt.Errorf("%s 已有专用路由或 VPN（%s），保留原网络", ip, iface)
-	}
-	return nil
-}
+func checkRoute(run runner, ip netip.Addr) error { return lancheck.CheckRoute(run, ip) }
 func preflight(run runner, p plan) error {
 	if err := p.validate(); err != nil {
 		return err

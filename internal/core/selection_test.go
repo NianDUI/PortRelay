@@ -132,3 +132,36 @@ func TestUDPPlanRestoresEligibleNodesOnly(t *testing.T) {
 	}
 	check(0, true)
 }
+
+func TestBulkEntryDeliveryFeedback(t *testing.T) {
+	now := time.Now().Unix()
+	a := &pool{relay: relay{Host: "a", Mbps: 100, tuning: defaults}, meter: &capacity{}}
+	b := &pool{relay: relay{Host: "b", Mbps: 80, tuning: defaults}, meter: &capacity{}}
+	a.meter.quality(observation{MS: 20})
+	b.meter.quality(observation{MS: 100})
+	r := &routeState{route: route{Policy: policy{tuning: defaults, Traffic: "auto", Small: "stable", Large: "bandwidth", Threshold: 8}}, stats: &metrics{}, pools: []*pool{a, b}}
+	q := r.stats.bondQualityLocked("a", now)
+	q.LastAck = now
+	q.Slow = true
+	const bulk = 9 << 20
+	check := func(n int64, udp bool, want *pool) {
+		t.Helper()
+		if got := r.plan(n, udp, false).nodes[0]; got != want {
+			t.Fatalf("got %s want %s", got.Host, want.Host)
+		}
+	}
+	check(bulk, false, b)
+	check(0, false, a)
+	check(bulk, true, a)
+	r.Policy.LargeNode = "a"
+	check(bulk, false, a)
+	r.Policy.LargeNode = "auto"
+	q.LastAck = now - 20
+	check(bulk, false, a)
+	q.LastDial = now
+	q.Samples = 4
+	q.OK = 1
+	check(bulk, false, b)
+	q.LastDial = now - 65
+	check(bulk, false, a)
+}

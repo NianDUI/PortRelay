@@ -270,7 +270,7 @@ async function changeRuntime(key){
 $('powerButton').onclick=$('toolPower').onclick=()=>changeRuntime('forwarding')
 $('loginSwitch').onclick=()=>changeRuntime('autoStart')
 function updateTools(s){
- if(view==='utilities'&&s.lanRuntime&&!$('lanEditor').hidden&&!$('lanSave').disabled)drawLANStatus(s.lanRuntime)
+ if(view==='utilities'&&s.lanRuntime&&!$('lanEditor').hidden&&!$('lanSave').disabled){drawLANStatus(s.lanRuntime);discoverIfVisible()}
  const nodes=s.config.relays||[]
  patchHTML($('toolRates'),nodes.map(n=>'<div '+(n.disabled?'data-inactive ':'')+'class="row rateRow"><div class="nodeName">'+esc(n.host)+'<p>'+esc(s.interfaces[n.host]||'未启用')+'</p></div>'+bandwidth(n,s)+results(n,s)+speedButton(n,s)+'</div>'+(s.speedError[n.host]?'<p class="error">'+esc(s.speedError[n.host])+'</p>':'')).join(''))
  $('toolInfo').textContent='PID '+s.pid+' · '+s.config.web+' · '+s.certificate
@@ -321,7 +321,10 @@ function recordNodes(s,prev){
 }
 function nodeTrend(n){
  if(view!=='nodes'||n.disabled)return ''
- const a=nodeSamples.get(n.host)||[],end=a.at(-1)?.t
+ return trafficTrend(nodeSamples.get(n.host)||[])
+}
+function trafficTrend(a){
+ const end=a.at(-1)?.t
  let peak=0
  for(const p of a)peak=Math.max(peak,p.up,p.down)
  const line=k=>'<path class="'+k+'" vector-effect="non-scaling-stroke" d="'+a.map((p,i)=>
@@ -764,6 +767,32 @@ function drawPeerHealth(data){
   return '<div><b>'+esc(v.From)+' → '+esc(v.To)+'</b><span>'+esc(status+jitter)+'</span><span>成功 '+Number(v.Success)+' / '+Number(v.Attempts)+' · '+clock(v.At*1000)+'</span></div>'
  }).join(''))
 }
+// Only sample the visible mapping. Leave gaps when the window was hidden.
+let pathHistory
+function pathTrends(s,key,traffic,at){
+ if(!pathHistory||pathHistory.key!==key||pathHistory.pid!==s.pid||at<pathHistory.last)
+  pathHistory={key,pid:s.pid,last:-Infinity,paths:new Map()}
+ const h=pathHistory
+ if(at-h.last<1900)return
+ h.last=at
+ const active=new Map([...traffic.byPath,...traffic.direct])
+ for(const [id,data] of h.paths){
+  while(data.length&&data[0].t<at-60000)data.shift()
+  if(!data.length||(!active.has(id)&&!data.some(p=>p.up||p.down)))h.paths.delete(id)
+  else if(!active.has(id))data.push({t:at,up:0,down:0})
+ }
+ for(const [id,v] of active){
+  const data=h.paths.get(id)||[]
+  if(!data.length&&h.paths.size>=128)continue
+  data.push({t:at,up:v.up*8e-6,down:v.down*8e-6})
+  h.paths.set(id,data)
+ }
+}
+function pathTrend(id,title){
+ const a=pathHistory?.paths.get(id)
+ if(!a?.length)return ''
+ return '<div class="pathTrend"><b>'+esc(title)+'</b><span>↑ 上传　↓ 下载</span>'+trafficTrend(a)+'</div>'
+}
 function drawMesh(s){
  drawPeerHealth(s.mesh?.peerHealth)
  const select=$('meshRoute'),old=select.value
@@ -785,7 +814,8 @@ function drawMesh(s){
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
- const signature=JSON.stringify([s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ pathTrends(s,key,traffic,s.sampleAt??Date.now())
+ const signature=JSON.stringify([pathHistory.last,s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
  const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
  const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
@@ -814,6 +844,8 @@ function drawMesh(s){
  const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>meshNodes(p).includes(h)))
  const direct=['all','live'].includes(meshFilter)?traffic.direct:new Map()
  const diagram=pick||direct.size?meshMap(visible,list,pick,r,s,direct)+(pick?meshDetail(pick,s,r):''):'<p class="netEmpty">'+(meshFilter==='live'?'当前没有使用中的路径':'当前分类暂无路径')+'</p>'
+ const trends=(pick?pathTrend(pick.id,[pick.host,pick.via].filter(Boolean).join(' → ')):'')+
+  [...direct.keys()].map(label=>pathTrend(label,label)).join('')
  const toolbar=Object.keys(filters).map(f=>'<button data-net-filter="'+f+'" aria-pressed="'+(f===meshFilter)+'">'+filters[f]+' '+(rows.filter(p=>matches(p,f)).length+(['all','live'].includes(f)?traffic.direct.size:0))+'</button>').join('')
  const labels=['入口','出口','路径耗时','节点间带宽','状态']
  const table=list.map(p=>{
@@ -821,7 +853,7 @@ function drawMesh(s){
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
   return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',pathBandwidth(p,'—'))+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
- patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
+ patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+trends+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
  '<p class="netHint">占比按本映射全部活跃路径的上下行合计速率计算，每 2 秒更新。聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
@@ -1323,7 +1355,20 @@ $('lanDesktopDisconnect').onclick=async()=>{
   drawLANStatus(await r.json())
  }catch(e){$('lanDesktopError').textContent=e.message}
 }
+$('lanRouteCheck').onclick=async()=>{
+ const button=$('lanRouteCheck'),status=$('lanRouteResult')
+ button.disabled=true
+ status.textContent='正在只读检查已保存的虚拟地址…'
+ try{
+  const r=await fetch('/api/lan?preflight=1',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:'{}'})
+  if(!r.ok)throw Error(await r.text())
+  const data=await r.json()
+  status.textContent='未发现路由冲突 · '+data.checked.join('、')+'。连接前将再次检查。'
+ }catch(e){status.textContent=e.message}finally{button.disabled=false}
+}
 function drawLANStatus(x){
+ if(Object.hasOwn(x,'canCheckRoutes'))$('lanRouteCheck').dataset.supported=String(x.canCheckRoutes)
+ $('lanRouteCheck').hidden=$('lanRouteCheck').dataset.supported!=='true'||x.systemActive
  const windows=x.systemPlatform==='windows'
  const validPID=Number.isSafeInteger(x.systemPID)&&x.systemPID>0&&x.systemPID<=4294967295
  $('lanDesktop').hidden=!windows&&x.systemPlatform!=='darwin'
@@ -1339,7 +1384,7 @@ function drawLANStatus(x){
  $('lanVPN').textContent=x.systemActive?'断开系统网卡':'连接系统网卡'
  $('lanVPN').dataset.active=x.systemActive?'yes':'no'
  $('lanVPN').disabled=!x.systemActive&&!x.systemReady
- patchHTML($('lanLinks'),Object.entries(x.links||{}).sort().map(([ip,v])=>'<div class="remoteLine"><span>'+esc(ip)+' · 已发送 · 直连 '+size(v.Direct)+' / 中转 '+size(v.Relay)+'</span><b>'+esc(v.Status)+'</b></div>').join(''))
+ patchHTML($('lanLinks'),Object.entries(x.links||{}).sort().map(([ip,v])=>'<div class="remoteLine"><span>'+esc(ip)+' · 已发送 · 直连 '+size(v.Direct)+' / 中转 '+size(v.Relay)+(v.RTT?' · 往返 '+meshMS(v.RTT):'')+(v.Misses?' · 探测未响应 '+Number(v.Misses)+' 次':'')+'</span><b>'+esc(v.Status)+(v.Status==='P2P 直连'&&v.RelayReady?' · 中转就绪':'')+'</b></div>').join(''))
  $('lanStatus').textContent=x.error||(x.active?'虚拟网络运行中 · '+(x.allowed??x.config.Ports?.length??0)+' 条生效规则':'虚拟网络未启用')
 }
 function renderLANAccess(p){
@@ -1412,6 +1457,7 @@ async function lanSettings(save){
   if(!res.ok)throw Error(await res.text())
   const x=await res.json(),c=x.config
   drawLANStatus(x)
+  $("lanRouteResult").textContent=""
   savedManaged=$('lanManaged').checked=!!c.Managed
   $('lanAssist').checked=!!c.Assist
   $('lanKey').value=x.publicKey;$('lanIP').value=c.IP||'10.91.1.1';$('lanPort').value=c.Listen||51820;$('lanEnabled').checked=c.Enabled
@@ -1500,14 +1546,21 @@ $('copySegments').onclick=async()=>{
  try{await navigator.clipboard.writeText(segmentReport);$('segmentHelp').textContent='当前范围的明细已复制'}catch{$('segmentHelp').textContent='剪贴板不可用，请手动复制'}
 }
 
+let nextDiscovery=0
+function discoverIfVisible(){
+ if(suspended()||view!=='utilities'||$('lanEditor').hidden||!$('lanAutoDiscover').checked||$('lanDiscover').disabled||Date.now()<nextDiscovery)return
+ $('lanDiscover').click()
+}
+$('lanAutoDiscover').onchange=()=>{nextDiscovery=0;discoverIfVisible()}
 for(const action of ['lanPublish','lanDiscover','lanWithdraw'])$(action).onclick=async()=>{
+ nextDiscovery=Date.now()+30000
  const msg=$('lanMessage'),list=$('lanCards')
- list.replaceChildren()
  for(const b of ['lanPublish','lanDiscover','lanWithdraw'])$(b).disabled=true
  try{
   const r=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify({Action:action})})
   if(!r.ok)throw Error(await r.text())
   const cards=JSON.parse((await r.json()).cards)
+  list.replaceChildren()
   msg.textContent=({lanPublish:'本机已发布 · ',lanWithdraw:'已撤回 · ',lanDiscover:''})[action]+'发现 '+cards.length+' 台设备'
   for(const c of cards){
    const row=document.createElement('div'),add=document.createElement('button')

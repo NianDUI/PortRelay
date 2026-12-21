@@ -350,7 +350,13 @@ func (r *routeState) chooseFor(n int64, udp bool) ([]*pool, bool, bool) {
 	}
 	loads := map[string]utilization{}
 	for _, p := range list {
-		loads[p.Host] = p.usage(now.Unix())
+		u := p.usage(now.Unix())
+		// Use recent delivery feedback on this mapping only. Avoid stacking
+		// the same outage twice when the background probe also failed.
+		if !udp && r.Policy.Mode == "learn" && r.Policy.large(n) && r.Policy.Large == "bandwidth" && p.Mode != "off" && p.Type != "tcp" {
+			u.Penalty = max(u.Penalty, 1-r.stats.bondFactor(p.Host, now.Unix()))
+		}
+		loads[p.Host] = u
 	}
 	penalty := r.penalty
 	if penalty == 0 {
