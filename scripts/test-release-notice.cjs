@@ -21,6 +21,7 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
    if(req.method()==='GET')return r.fulfill({json:device})
    const action=req.postDataJSON().Action
    actions.push(action)
+   if(action==='autoCore')device.AutoCore=req.postDataJSON().Allow
    return r.fulfill({json:action==='checkUpdate'?info:{}})
   })
   await p.goto(url)
@@ -71,6 +72,15 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   await p.click('#reviewVersion')
   assert(await p.locator('#upgradeCore').isVisible())
   assert(actions.every(a=>['checkUpdate','webUpdate'].includes(a)))
+  Object.assign(device,{SupportsAutoCore:!mobile,SupportsDeviceNames:true,AutoCore:false,AppVersion:'1.2.10',CoreVersion:'1.2.12',WebVersion:'0123456789',RulesVersion:3,Name:'test',Hub:'localhost'})
+  await p.evaluate(d=>{state={config:{relays:[]}};drawDevices(d)},device)
+  assert.equal(await p.locator('#syncHead .deviceVersions b').count(),4)
+  assert.equal(await p.locator('#autoCoreToggle').isVisible(),!mobile)
+  if(!mobile){
+   await p.click('#autoCoreToggle')
+   await p.waitForFunction(()=>$('autoCoreToggle').getAttribute('aria-checked')==='true')
+   assert.equal(device.AutoCore,true)
+  }
   assert.deepEqual(errors,[])
   await p.close()
  }

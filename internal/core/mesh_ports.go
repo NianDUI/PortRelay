@@ -26,6 +26,13 @@ type peerPorts struct {
 	outbound map[string]peerPort
 }
 
+func reusablePort(ports []int, left, interval time.Duration) bool {
+	// A zero port asks the OS to choose a free port. It can overlap the old
+	// listener while a real fixed port must wait for that listener to close.
+	fixed := ports[0] > 0 && ports[0] == ports[1]
+	return left > min(2*time.Second, interval/4) || (left > 0 && fixed)
+}
+
 func (m *mesh) offerPort(peer [32]byte, c config, cfg *tls.Config, targets map[string]string) meshReply {
 	p := &m.ports
 	p.Lock()
@@ -43,7 +50,7 @@ func (m *mesh) offerPort(peer [32]byte, c config, cfg *tls.Config, targets map[s
 		interval = 5 * time.Minute
 	}
 	current := p.inbound[peer]
-	if left := time.Until(current.until); left > min(2*time.Second, interval/4) || (left > 0 && c.Ports[0] == c.Ports[1]) {
+	if left := time.Until(current.until); reusablePort(c.Ports, left, interval) {
 		return meshReply{Port: current.port, TTL: max(1, left.Milliseconds())}
 	}
 	listener, err := randomListenerExcept(c.Host, c.Ports, current.port)

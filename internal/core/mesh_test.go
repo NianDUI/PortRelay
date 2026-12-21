@@ -948,3 +948,12 @@ func TestPreferProvenChain(t *testing.T) {
 	chain.SpeedAt = now - 3601
 	check("")
 }
+
+func TestPeerPortRenewal(t *testing.T) {
+	for _, ports := range [][]int{{0, 0}, {10000, 10001}, {10000, 10000}} {
+		fixed := ports[0] == 10000 && ports[1] == 10000
+		if reusablePort(ports, 0, time.Second) || !reusablePort(ports, time.Second, time.Second) || reusablePort(ports, time.Millisecond, time.Second) != fixed {
+			t.Fatalf("unexpected renewal for %v", ports)
+		}
+	}
+}

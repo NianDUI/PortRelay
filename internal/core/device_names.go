@@ -47,6 +47,8 @@ func appVersion() string {
 
 type deviceReport struct {
 	AppVersion, CoreVersion string
+	WebVersion              string `json:",omitempty"`
+	RulesVersion            int    `json:",omitempty"`
 	LastSync                int64
 }
 

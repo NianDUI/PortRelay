@@ -466,8 +466,14 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 		if h.reports == nil {
 			h.reports = map[string]deviceReport{}
 		}
-		if len(q.AppVersion) <= 40 && len(q.CoreVersion) <= 40 {
+		if len(q.AppVersion) <= 40 && len(q.CoreVersion) <= 40 && len(q.WebVersion) <= 40 && q.RulesVersion >= 0 {
 			report := q.deviceReport
+			if report.WebVersion == "" {
+				report.WebVersion = h.reports[id].WebVersion
+			}
+			if report.RulesVersion == 0 {
+				report.RulesVersion = h.reports[id].RulesVersion
+			}
 			if report.LastSync <= 0 || report.LastSync > now+120 {
 				report.LastSync = h.reports[id].LastSync
 			}

@@ -53,7 +53,7 @@ assets=(PortRelay-macOS-arm64.zip PortRelay-windows-amd64.zip PortRelay-android-
 if (( build )); then
   [[ -f ${PORTRELAY_KEYSTORE:-"$HOME/.android/portrelay.jks"} ]] || die "缺少 Android 正式签名密钥"
   git archive HEAD | tar -xf - -C "$work"
-  (cd "$work" && ./scripts/build-release.sh)
+  (cd "$work" && PORTRELAY_SOURCE_REPO="$root" ./scripts/build-release.sh)
 else
   mkdir "$work/dist"
   for f in "${assets[@]}"; do cp "dist/$f" "$work/dist/"; done

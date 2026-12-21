@@ -54,6 +54,12 @@ func (a *syncAgent) readWeb() (webCache, []byte, int64) {
 	return webCache{}, page, 0
 }
 func (a *syncAgent) webPage() ([]byte, int64) { _, b, v := a.readWeb(); return b, v }
+func pageID(content []byte) string            { return fmt.Sprintf("%x", sha256.Sum256(content))[:10] }
+func (a *syncAgent) recordPage(content []byte) {
+	a.mu.Lock()
+	a.webVersion = pageID(content)
+	a.mu.Unlock()
+}
 func (a *syncAgent) webUpdate(ctx context.Context, reset bool) (map[string]string, error) {
 	a.webMu.Lock()
 	defer a.webMu.Unlock()
@@ -61,7 +67,11 @@ func (a *syncAgent) webUpdate(ctx context.Context, reset bool) (map[string]strin
 	file := filepath.Join(a.dir, "web-cache.json")
 	if reset {
 		cache.Disabled = true
-		return map[string]string{"changed": "yes"}, save(file, cache)
+		if err := save(file, cache); err != nil {
+			return nil, err
+		}
+		a.recordPage(page)
+		return map[string]string{"changed": "yes"}, nil
 	}
 	done := a.beginCommand()
 	if len(a.local.Nodes) == 0 || a.local.Pending {
@@ -83,7 +93,7 @@ func (a *syncAgent) webUpdate(ctx context.Context, reset bool) (map[string]strin
 		if !bytes.Equal(current, page) {
 			source = "在线页面"
 		}
-		return map[string]string{"rules": fmt.Sprint(runningRules.Load().Version), "source": source, "version": fmt.Sprintf("%x", sha256.Sum256(current))[:10]}, nil
+		return map[string]string{"rules": fmt.Sprint(runningRules.Load().Version), "source": source, "version": pageID(current)}, nil
 	} else if e != nil {
 		return nil, e
 	}
@@ -100,8 +110,9 @@ func (a *syncAgent) webUpdate(ctx context.Context, reset bool) (map[string]strin
 			out["changed"] = "yes"
 		}
 		current = next
+		a.recordPage(next)
 	}
-	out["version"] = fmt.Sprintf("%x", sha256.Sum256(current))[:10]
+	out["version"] = pageID(current)
 	if bytes.Equal(current, page) {
 		out["source"] = "内置页面"
 	} else {

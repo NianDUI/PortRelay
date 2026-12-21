@@ -22,6 +22,7 @@ import (
 )
 
 type localSync struct {
+	AutoCore    bool   `json:",omitempty"`
 	RemoteLevel string `json:",omitempty"`
 	Nodes       []syncNode
 	Version     int
@@ -30,6 +31,10 @@ type localSync struct {
 	Name        string
 }
 type syncView struct {
+	WebVersion                                         string
+	RulesVersion                                       int
+	SupportsAutoCore, AutoCore                         bool
+	AutoCoreStatus                                     string
 	RemoteLevel, RemoteResult                          string
 	RemotePending                                      *remoteRequest
 	OS, AppVersion, CoreVersion, SystemName            string
@@ -45,27 +50,30 @@ type syncView struct {
 	Replicas                                           []string
 }
 type syncAgent struct {
-	health        []peerView
-	remote        remoteControl
-	systemName    string
-	updateMu      sync.Mutex
-	webMu         sync.Mutex
-	m             *manager
-	dir, file     string
-	op            sync.Mutex
-	local         localSync
-	cert          tls.Certificate
-	seq           int64
-	backgroundSeq int64 // protected by op, never advances the foreground config cursor
-	bgHadPolicy   bool
-	mu            sync.Mutex
-	view          syncView
-	cancel        context.CancelFunc
-	reading       bool
-	wake          chan struct{}
-	pause         bool
-	background    bool
-	commands      int
+	health         []peerView
+	remote         remoteControl
+	systemName     string
+	webVersion     string
+	autoCore       bool
+	autoCoreStatus string
+	updateMu       sync.Mutex
+	webMu          sync.Mutex
+	m              *manager
+	dir, file      string
+	op             sync.Mutex
+	local          localSync
+	cert           tls.Certificate
+	seq            int64
+	backgroundSeq  int64 // protected by op, never advances the foreground config cursor
+	bgHadPolicy    bool
+	mu             sync.Mutex
+	view           syncView
+	cancel         context.CancelFunc
+	reading        bool
+	wake           chan struct{}
+	pause          bool
+	background     bool
+	commands       int
 }
 type invitation struct {
 	Node syncNode
@@ -87,6 +95,9 @@ func newSyncAgent(m *manager) *syncAgent {
 			a.local = localSync{}
 		}
 	}
+	a.autoCore = a.local.AutoCore
+	content, _ := a.webPage()
+	a.webVersion = pageID(content)
 	a.background = androidVisibilityPipe()
 	a.remote.level = a.local.RemoteLevel
 	a.view.Name = a.local.Name
@@ -111,6 +122,11 @@ func (a *syncAgent) status() syncView {
 	if a.remote.pending != nil {
 		v.RemotePending = a.remote.pending
 	}
+	v.WebVersion = a.webVersion
+	v.RulesVersion = runningRules.Load().Version
+	v.SupportsAutoCore = worker && release.CoreFiles[release.Platform] != ""
+	v.AutoCore = a.autoCore
+	v.AutoCoreStatus = a.autoCoreStatus
 	v.OS = runtime.GOOS
 	v.AppVersion = appVersion()
 	v.CoreVersion = release.CoreVersion
@@ -429,6 +445,22 @@ func (a *syncAgent) beginCommand() func() {
 }
 func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string, error) {
 	defer a.beginCommand()()
+	if x.Action == "autoCore" {
+		if !a.status().SupportsAutoCore || len(a.local.Nodes) == 0 || a.local.Pending {
+			return nil, fmt.Errorf("当前设备不支持自动切换核心")
+		}
+		next := a.local
+		next.AutoCore = x.Allow
+		if err := save(a.file, next); err != nil {
+			return nil, err
+		}
+		a.local = next
+		a.mu.Lock()
+		a.autoCore = x.Allow
+		a.autoCoreStatus = ""
+		a.mu.Unlock()
+		return map[string]string{}, nil
+	}
 	if x.Action == "remoteLevel" {
 		return nil, a.setRemote(x.Direction)
 	}
@@ -594,6 +626,7 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		}
 		q := syncReq{Op: "watch", Sequence: a.backgroundSeq}
 		q.LastSync = view.Last
+		q.WebVersion, q.RulesVersion = view.WebVersion, view.RulesVersion
 		if share {
 			q.Snapshot = a.m.remoteSnapshot("status", view.RemoteResult)
 		}
@@ -632,6 +665,7 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		q.Snapshot = a.m.remoteSnapshot(view.RemoteLevel, view.RemoteResult)
 	}
 	q.LastSync = view.Last
+	q.WebVersion, q.RulesVersion = view.WebVersion, view.RulesVersion
 	if q.Op == "push" {
 		a.mu.Lock()
 		a.reading = false
@@ -749,6 +783,9 @@ func (a *syncAgent) setBackground(hidden bool) {
 }
 
 func (a *syncAgent) run(parent context.Context) {
+	if a.status().SupportsAutoCore {
+		go a.autoCoreLoop(parent)
+	}
 	if androidVisibilityPipe() {
 		go a.visibilityLoop(os.Stdin)
 	}

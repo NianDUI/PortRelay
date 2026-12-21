@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"go/version"
 	"os"
 	"path/filepath"
 	"portrelay/internal/release"
@@ -48,6 +49,20 @@ func releaseReply(dir string, q syncReq) syncResp {
 	}
 	return out
 }
+func installRequired(m release.Manifest, platform, shell string, managed bool) bool {
+	if m.Version == shell {
+		return false
+	}
+	if strings.HasPrefix(platform, "android-") {
+		return true
+	}
+	if !managed || m.CoreAPI != release.CoreAPI {
+		return true
+	}
+	minimum := m.MinApp[platform]
+	return minimum != "" && version.Compare("go"+shell, "go"+minimum) < 0
+}
+
 func (a *syncAgent) update(ctx context.Context, action string) (map[string]string, error) {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
@@ -104,15 +119,68 @@ func (a *syncAgent) update(ctx context.Context, action string) (map[string]strin
 		return nil, e
 	}
 	p := release.Platform
+	info["newVersion"] = m.Version
+	if m.MinApp[p] != "" || m.CoreAPI != release.CoreAPI {
+		info["installRequired"] = "no"
+		if installRequired(m, p, shell, worker) {
+			info["installRequired"] = "yes"
+		}
+	}
+	for i, line := range results {
+		if strings.HasSuffix(line, " · 不可用") {
+			continue
+		}
+		parts := strings.Fields(line)
+		current := parts[len(parts)-1]
+		switch version.Compare("go"+current, "go"+m.CoreVersion) {
+		case -1:
+			results[i] += " · 可更新至 " + m.CoreVersion
+		case 0:
+			results[i] += " · 已是最新"
+		case 1:
+			results[i] += " · 领先通道"
+		}
+	}
+	info["nodes"] = strings.Join(results, "\n")
 	if worker && m.CoreAPI == release.CoreAPI && m.CoreBuild > max(release.CoreBuild, state.Max) && m.Cores[p].Size > 0 {
 		info["newCore"] = m.CoreVersion
-		if action == "upgradeCore" {
+		attemptFile := filepath.Join(coreDir(a.m.path), "auto-attempt.json")
+		if action == "autoUpgrade" {
+			var attempted int
+			if raw, err := os.ReadFile(attemptFile); err == nil {
+				if err = json.Unmarshal(raw, &attempted); err != nil {
+					return nil, err
+				}
+				if attempted >= m.CoreBuild {
+					info["attempted"] = "yes"
+					return info, nil
+				}
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		if action == "autoUpgrade" && (info["installRequired"] != "no" || !a.idleForCore()) {
+			return info, nil
+		}
+		if action == "upgradeCore" || action == "autoUpgrade" {
 			dir := coreDir(a.m.path)
 			if e = fetchArtifact(ctx, nodes[0], cert, "core/"+p, m.Cores[p], corePath(dir, m.CoreBuild)); e != nil {
 				return nil, e
 			}
+			if action == "autoUpgrade" && (!a.idleForCore() || ctx.Err() != nil) {
+				return info, ctx.Err()
+			}
 			if e = save(filepath.Join(dir, "pending.json"), json.RawMessage(primary.Manifest)); e != nil {
 				return nil, e
+			}
+			if action == "autoUpgrade" {
+				if !a.idleForCore() || ctx.Err() != nil {
+					return info, ctx.Err()
+				}
+				if err := save(attemptFile, m.CoreBuild); err != nil {
+					return nil, err
+				}
+				notifySupervisor("upgrade")
 			}
 			info["switch"] = "yes"
 			return info, nil
@@ -182,4 +250,61 @@ func fetchArtifact(ctx context.Context, n syncNode, cert tls.Certificate, p stri
 		return e
 	}
 	return nil
+}
+
+// Poll locally while busy. Never start a network check on an unpaired device.
+func (a *syncAgent) idleForCore() bool {
+	a.mu.Lock()
+	allowed := a.autoCore && a.view.Enabled && !a.view.Pending && !a.pause && !a.background && a.commands == 0
+	a.mu.Unlock()
+	if !allowed {
+		return false
+	}
+	m := a.m
+	m.Lock()
+	defer m.Unlock()
+	return len(m.flows) == 0 && m.lan.active == nil && !m.probing && !m.diagnosing && len(m.testing) == 0
+}
+
+func (a *syncAgent) autoCoreLoop(ctx context.Context) {
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if !a.idleForCore() {
+			timer.Reset(time.Minute)
+			continue
+		}
+		info, err := a.update(ctx, "autoUpgrade")
+		if ctx.Err() != nil {
+			return
+		}
+		if info["switch"] == "yes" {
+			return
+		}
+		msg := "已检查 · 暂无可切换的核心"
+		delay := 6 * time.Hour
+		switch {
+		case err != nil:
+			msg = "检查失败，稍后重试"
+			delay = 30 * time.Minute
+		case info["installRequired"] == "yes":
+			msg = "需安装应用"
+		case info["attempted"] == "yes":
+			msg = "此构建已尝试，需手动重试"
+		case info["newCore"] != "":
+			msg = "等待空闲或兼容性确认"
+			delay = 10 * time.Minute
+		}
+		a.mu.Lock()
+		if a.autoCore {
+			a.autoCoreStatus = msg
+		}
+		a.mu.Unlock()
+		timer.Reset(delay)
+	}
 }

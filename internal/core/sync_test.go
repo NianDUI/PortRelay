@@ -565,9 +565,9 @@ func TestDeviceSync(t *testing.T) {
 	if len(r.Devices) != 1 || r.Devices[0].Name != "手机一" || r.Devices[0].Alias != "工作手机" || r.Devices[0].ID != id || !r.Devices[0].Writer || r.Current.Version != 2 {
 		t.Fatal("alias changed identity or history")
 	}
-	call(master, a.cert, syncReq{Op: "pull", deviceReport: deviceReport{LastSync: time.Now().Unix()}})
+	call(master, a.cert, syncReq{Op: "pull", deviceReport: deviceReport{LastSync: time.Now().Unix(), WebVersion: "12ab34cd56", RulesVersion: 3}})
 	r = call(master, adminKey, syncReq{Op: "alias", ID: id})
-	if r.Devices[0].Alias != "" || r.Devices[0].AppVersion == "" || r.Devices[0].CoreVersion == "" || r.Devices[0].LastSync == 0 {
+	if r.Devices[0].Alias != "" || r.Devices[0].AppVersion == "" || r.Devices[0].CoreVersion == "" || r.Devices[0].LastSync == 0 || r.Devices[0].WebVersion != "12ab34cd56" || r.Devices[0].RulesVersion != 3 {
 		t.Fatal("report or clear failed")
 	}
 	clientCfg, e := identity(phone, "client")

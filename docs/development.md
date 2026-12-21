@@ -58,7 +58,7 @@ git push origin refs/tags/v1.1.13
 
 ### 安装提醒
 
-自动弹窗只用于需要完整安装的版本。桌面原生变更要求用户重新安装时，在 `web/live.js` 中将对应平台的 `shellMinimum` 提升到首次要求安装的版本，随签名页面一起发布。仅改变核心、规则、页面或包版本时保持不变。若检查接口明确返回 `installRequired`，以接口为准。Android 没有独立核心包，核心升级通过 APK 安装。使用 `node scripts/test-release-notice.cjs` 验证提示和跳过行为。
+完整签名时，`scripts/native-versions.py` 比较当前源码和已合并的发布标签，按平台追溯连续兼容的最早版本，写入签名清单 `MinApp` 和签名页面。比较范围包括桌面原生代码、打包资源、管理进程和核心通信接口，忽略 macOS 包版本字段。Android 使用本次包版本。历史标签不足时保守缩短兼容范围。独立核心和页面签名沿用原清单。新增原生依赖时同步维护脚本中的路径列表。用 `python3 scripts/test-native-versions.py` 和 `node scripts/test-release-notice.cjs` 验证。
 
 ### 发布后更新本机 Mac
 

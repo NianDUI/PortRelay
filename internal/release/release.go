@@ -32,6 +32,7 @@ type Artifact struct {
 	Hash string
 }
 type Manifest struct {
+	MinApp             map[string]string `json:",omitempty"`
 	CoreAPI, CoreBuild int
 	CoreVersion        string
 	Cores              map[string]Artifact

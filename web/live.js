@@ -892,7 +892,9 @@ function deviceDetails(d){
  const core=d.CoreVersion||d.BuildLabel?.split(' ')[1]
  return '<span class="deviceMeta">'+esc(os[platform]||platform||'系统未知')+'</span>'+
   '<span class="deviceVersions"><span>运行中应用 <b>'+esc(d.AppVersion||'未上报')+'</b></span>'+
-  '<span>转发核心 <b>'+esc(core||'未上报')+'</b></span></span>'
+  '<span>转发核心 <b>'+esc(core||'未上报')+'</b></span>'+
+  '<span>管理页面 <b>'+esc(d.WebVersion||'未上报')+'</b></span>'+
+  '<span>调度策略 <b>'+esc(d.RulesVersion?'v'+d.RulesVersion:'未上报')+'</b></span></span>'
 }
 function deviceDate(at){return at?new Date(at*1000).toLocaleString():'未上报'}
 function drawDevices(d){
@@ -904,6 +906,10 @@ function drawDevices(d){
  drawPermissions(d,paired,admin)
  if(paired&&$('updates').hidden){setTimeout(()=>refreshWeb(),500);scheduleRelease()}
  $('updates').hidden=!paired
+ $('autoCoreRow').hidden=!d.SupportsAutoCore
+ $('autoCoreToggle').setAttribute('aria-checked',String(!!d.AutoCore))
+ $('autoCoreToggle').textContent=d.AutoCore?'已开启':'已关闭'
+ $('autoCoreStatus').textContent=d.AutoCore?(d.AutoCoreStatus||'等待空闲，运行虚拟局域网时暂缓更新'):'仅手动切换核心'
  $('joinBox').hidden=d.Enabled
  $('scanPair').hidden=!location.search.includes('android')
  if(!$('deviceName').value)$('deviceName').value=d.Name||''
@@ -982,6 +988,7 @@ $('devices').onclick=async e=>{
  if(action==='remoteView'){showRemote(id);return}
  if(action==='rename'||action==='alias'){editName(action,id);return}
  const x={Action:action,ID:id,Writer:!!writer,Version:Number(version||0),Base:syncInfo?.Remote||0}
+ if(action==='autoCore')x.Allow=!syncInfo?.AutoCore
  if(action==='join'||action==='setup')x.Name=$('deviceName').value
  if(action==='setup')x.Host=$('syncHost').value
  if(action==='join'){x.Code=$('pairToken').value.trim();x.Direction=$('pairDirection').value}
@@ -1036,7 +1043,7 @@ function packageVersion(d){
 }
 // Minimum native shell for each desktop platform. Raise only for required
 // shell changes. Older cores return platform and shell together in local.
-const shellMinimum={darwin:'1.1.0',windows:'1.1.0'}
+const shellMinimum=/*NATIVE_MINIMUM*/{}
 function olderVersion(a,b){
  if(!/^\d+\.\d+\.\d+$/.test(a)||!/^\d+\.\d+\.\d+$/.test(b))return false
  const right=b.split('.').map(Number)
@@ -1051,7 +1058,7 @@ function needsInstall(d){
  if(shell===target||olderVersion(target,shell))return false
  const os=platform.split('-')[0]
  if(os==='android')return !d.newCore&&d.core!==target
- const minimum=shellMinimum[os]
+ const minimum=shellMinimum[platform]||(['darwin','windows'].includes(os)?'1.1.0':'')
  if(!minimum)return false
  return olderVersion(shell,minimum)&&!olderVersion(target,minimum)
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"portrelay/internal/release"
 	"portrelay/web"
@@ -63,11 +64,21 @@ func main() {
 			check(e)
 			m.Files[p] = a
 		}
-		if os.Args[1] != "sign" {
+		if os.Args[1] == "sign" {
+			native, err := exec.Command("python3", "scripts/native-versions.py").Output()
+			check(err)
+			check(json.Unmarshal(native, &m.MinApp))
+			for _, platform := range []string{"darwin-arm64", "windows-amd64", "android-arm64"} {
+				if m.MinApp[platform] == "" {
+					log.Fatal("缺少原生版本信息 ", platform)
+				}
+			}
+		} else {
 			previous, e := os.ReadFile(file)
 			check(e)
 			old, e := release.Verify(previous)
 			check(e)
+			m.MinApp = old.MinApp
 			if old.Build != m.Build || old.Version != m.Version {
 				log.Fatal("核心版本变更，需要完整发布")
 			}
@@ -94,7 +105,13 @@ func main() {
 		}
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
-		_, e = gz.Write(web.Page())
+		content := web.Page()
+		if len(m.MinApp) > 0 {
+			floors, err := json.Marshal(m.MinApp)
+			check(err)
+			content = bytes.ReplaceAll(content, []byte("/*NATIVE_MINIMUM*/{}"), floors)
+		}
+		_, e = gz.Write(content)
 		check(e)
 		check(gz.Close())
 		m.Web = buf.Bytes()
