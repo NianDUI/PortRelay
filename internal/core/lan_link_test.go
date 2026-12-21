@@ -295,6 +295,9 @@ func TestLANAssistedTransport(t *testing.T) {
 		}
 		seg := takeSegment()
 		defer seg.upstream.Close()
+		// Make the outage bidirectional: even the first closing alert must
+		// not be consumed by an io.Copy still waiting for hub data.
+		must(seg.upstream.SetReadDeadline(time.Now()))
 		must(seg.client.Close())
 	}
 	wait("both paths disconnected", func(l *lanLink) bool { return !l.relayed.Load() && l.direct.Load() == nil })

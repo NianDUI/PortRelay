@@ -84,6 +84,15 @@ func (h *syncHub) serveLANRelay(c *tls.Conn, raw []byte, id string) {
 		return
 	}
 	defer func() {
+		select {
+		case <-wait.replaced:
+			// A newly authenticated pair already owns both directions. An
+			// abandoned stream can block TLS close_notify for 5s per end.
+			// Close both transports first to wake blocked readers and writers.
+			c.NetConn().Close()
+			remote.NetConn().Close()
+		default:
+		}
 		c.Close()
 		remote.Close()
 		h.Lock()
