@@ -70,7 +70,7 @@ func laneFull(l *bondLane) bool {
 		// Avoid shrinking a high-RTT path's window on its first delayed ACKs.
 		window = max(window, min(32*bondBlock, l.share*125000*min(.45, l.rtt.Seconds())))
 	}
-	return len(l.out) >= 96 || float64(l.inFlight) >= window
+	return len(l.out) >= bondWindow || float64(l.inFlight) >= window
 }
 func (r *routeState) bondCandidates(primary *pool, peers []*pool, n int) []*pool {
 	rank, _ := r.choose(int64(r.Policy.Threshold) << 20)

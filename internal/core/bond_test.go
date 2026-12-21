@@ -34,6 +34,23 @@ func bondPair(t *testing.T) (net.Conn, net.Conn) {
 	}
 	return a, b
 }
+func TestBondAckHeadroom(t *testing.T) {
+	l := newLane(nil, bondHello{}, &capacity{})
+	for i := range bondWindow {
+		l.out <- chunk{seq: uint64(i), data: []byte{1}}
+	}
+	if !laneFull(l) {
+		t.Fatal("data can consume ACK reserve")
+	}
+	for i := range bondWindow + bondAckGroup - 1 {
+		select {
+		case l.out <- chunk{seq: uint64(i)}:
+		default:
+			t.Fatalf("surviving lane ran out of ACK space at block %d", i)
+		}
+	}
+}
+
 func TestBondFailover(t *testing.T) {
 	dir := t.TempDir()
 	keys := filepath.Join(dir, "keys")

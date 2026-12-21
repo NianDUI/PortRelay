@@ -24,6 +24,10 @@ const bondRoute = "portrelay-bond-v1"
 const bondBlock = 16384
 const bondWindow = 96
 const bondAckGroup = 8
+
+// A surviving lane can carry a full outbound data window while acknowledging
+// the entire opposite window, including the delivery barrier's extra blocks.
+const bondQueueSize = bondWindow + (bondWindow + bondAckGroup - 1)
 const bondAck = ^uint32(0)
 
 type bondHello struct {
@@ -96,7 +100,7 @@ func newLane(conn net.Conn, h bondHello, m *capacity) *bondLane {
 	if h.Packed {
 		conn = &packedConn{Conn: conn, meter: m}
 	}
-	return &bondLane{packed: h.Packed, role: h.Role, reserve: reserve, share: h.Mbps, bulk: h.Bulk, preferred: h.Prefer == h.Host, Conn: conn, host: h.Host, meter: m, out: make(chan chunk, 128), done: make(chan struct{}), flushed: make(chan struct{}), rtt: 300 * time.Millisecond, rate: rate * 125000}
+	return &bondLane{packed: h.Packed, role: h.Role, reserve: reserve, share: h.Mbps, bulk: h.Bulk, preferred: h.Prefer == h.Host, Conn: conn, host: h.Host, meter: m, out: make(chan chunk, bondQueueSize), done: make(chan struct{}), flushed: make(chan struct{}), rtt: 300 * time.Millisecond, rate: rate * 125000}
 }
 func (s *bondSession) emit(e bondEvent) {
 	select {
