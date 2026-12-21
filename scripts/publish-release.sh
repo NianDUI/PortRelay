@@ -18,3 +18,7 @@ COPYFILE_DISABLE=1 tar -C dist -cf - release.json core-darwin-arm64 core-windows
  for f in "$tmp"/core-* "$tmp"/PortRelay-* "$tmp"/portrelay-linux-*;do mv "$f" releases/;done
  mv "$tmp/release.json" releases/
  runuser -u portrelay -- test -r releases/release.json'
+
+if [[ $(uname -sm) == "Darwin arm64" && ${PORTRELAY_SKIP_MAC_INSTALL:-0} != 1 ]]; then
+  python3 scripts/update-local-mac.py || { echo "通道已更新，本机更新失败" >&2; exit 1; }
+fi

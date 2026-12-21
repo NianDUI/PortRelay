@@ -2,6 +2,7 @@
 # Publish a tagged snapshot on GitHub without modifying the in-app update channel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+root=$PWD
 repo=NianDUI/PortRelay
 usage() {
   echo "用法: scripts/release.sh vX.Y.Z [--no-build] [--dry-run] [--resume]"
@@ -108,3 +109,9 @@ inventory > "$work/remote"
 diff -u "$work/expected" "$work/remote" || die "远端文件或摘要不一致，保留草稿"
 gh release edit "$tag" -R "$repo" --notes-file "$body" --draft=false --latest
 echo "https://github.com/$repo/releases/tag/$tag"
+
+# Install only from the freshly published snapshot, even for isolated builds.
+if [[ $(uname -sm) == "Darwin arm64" && ${PORTRELAY_SKIP_MAC_INSTALL:-0} != 1 ]]; then
+  python3 "$root/scripts/update-local-mac.py" --dist "$work/dist" ||
+    die "GitHub 已发布，本机更新失败。请检查应用目录，不要重复发版。"
+fi

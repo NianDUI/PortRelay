@@ -56,6 +56,15 @@ git push origin refs/tags/v1.1.13
 - 脚本先创建草稿，上传各平台安装包、独立核心、签名清单和 `SHA256SUMS`，核对所有远端摘要后公开为最新版。失败后用相同命令加 `--resume` 续传草稿。已公开版本不能覆盖。
 - 应用和独立核心版本分别校验。此脚本不会更新自建节点或应用内通道。
 
+### 发布后更新本机 Mac
+
+GitHub 正式公开或应用内通道发布成功后，脚本会在 Apple Silicon Mac 上检查已有的 `~/Applications/PortRelay.app`。首次安装、其他安装位置和预览发布会跳过。设置 `PORTRELAY_SKIP_MAC_INSTALL=1` 可跳过本机更新。
+
+脚本校验签名清单和应用签名。仅网页、可热更新的核心或版本号变化时保留当前进程。原生程序、打包资源、应用元数据、管理进程或核心接口变化时替换应用。缺少可比较的版本标签时也会完整安装。运行中的应用会退出并重新打开，现有连接可能中断。已退出的应用保持关闭。
+
+用 `python3 scripts/update-local-mac.py --check` 只检查。替换后校验或启动失败时脚本会尝试回滚。本机失败不影响已发布的版本，恢复同一份完整签名产物到 `dist/` 后运行 `python3 scripts/update-local-mac.py` 即可重试。用 `python3 scripts/test-update-local-mac.py` 在临时副本上测试安装流程。
+
+
 ## 发布维护
 
 发布脚本优先使用第一个参数指定的主机，其次读取环境变量 `PORTRELAY_PUBLISH_HOST` 或本机 `scripts/publish-host` 文件中的单行主机名。
