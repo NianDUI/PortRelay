@@ -13,7 +13,7 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   p.on('pageerror',e=>errors.push(e.message))
   const url='http://portrelay.test/?'+(mobile?'android':'app')
   const device={Enabled:true,Pending:false}
-  const info={local:'1.0',core:'1.0',rules:1,nodes:'',available:'yes',status:'可更新到 1.1 · 1 MB',newCore:'1.1'}
+  const info={local:(mobile?'android':'darwin')+'-arm64 1.0.0',core:'1.0.0',rules:1,nodes:'',available:'yes',status:'可更新到 1.1.0 · 1 MB'}
   await p.route('**/*',r=>{
    const req=r.request()
    if(req.url()===url)return r.fulfill({contentType:'text/html',body:html})
@@ -53,7 +53,21 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   assert(!await dialog.isVisible())
   await p.evaluate(()=>{dirty=false})
   await run()
-  assert.match(await dialog.innerText(),/1\.2/)
+  assert(!await dialog.isVisible(),'core-only updates must not interrupt')
+  Object.assign(info,{available:'yes',local:'darwin-arm64 1.2.10',core:'1.2.12',status:'可更新到 1.2.12 · 11.3 MB'})
+  delete info.newCore
+  await run()
+  assert(!await dialog.isVisible(),'running 1.2.12 core on older shell')
+  info.local='windows-amd64 1.2.9'
+  info.core='1.2.10'
+  info.newCore='1.2.12'
+  await run()
+  assert(!await dialog.isVisible(),'hot update available')
+  await p.evaluate(()=>checkRelease(false))
+  assert(await p.evaluate(()=>!$('upgradeCore').hidden&&$('releaseStatus').innerText.includes('可选')))
+  info.installRequired='yes'
+  await run()
+  assert.match(await dialog.innerText(),/1\.2\.12/)
   await p.click('#reviewVersion')
   assert(await p.locator('#upgradeCore').isVisible())
   assert(actions.every(a=>['checkUpdate','webUpdate'].includes(a)))

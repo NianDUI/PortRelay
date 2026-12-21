@@ -56,6 +56,10 @@ git push origin refs/tags/v1.1.13
 - 脚本先创建草稿，上传各平台安装包、独立核心、签名清单和 `SHA256SUMS`，核对所有远端摘要后公开为最新版。失败后用相同命令加 `--resume` 续传草稿。已公开版本不能覆盖。
 - 应用和独立核心版本分别校验。此脚本不会更新自建节点或应用内通道。
 
+### 安装提醒
+
+自动弹窗只用于需要完整安装的版本。桌面原生变更要求用户重新安装时，在 `web/live.js` 中将对应平台的 `shellMinimum` 提升到首次要求安装的版本，随签名页面一起发布。仅改变核心、规则、页面或包版本时保持不变。若检查接口明确返回 `installRequired`，以接口为准。Android 没有独立核心包，核心升级通过 APK 安装。使用 `node scripts/test-release-notice.cjs` 验证提示和跳过行为。
+
 ### 发布后更新本机 Mac
 
 GitHub 正式公开或应用内通道发布成功后，脚本会在 Apple Silicon Mac 上检查已有的 `~/Applications/PortRelay.app`。首次安装、其他安装位置和预览发布会跳过。设置 `PORTRELAY_SKIP_MAC_INSTALL=1` 可跳过本机更新。

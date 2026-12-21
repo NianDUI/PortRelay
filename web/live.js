@@ -890,7 +890,9 @@ function deviceDetails(d){
  const os={darwin:'macOS',android:'Android',windows:'Windows',linux:'Linux',ios:'iOS'}
  const platform=d.OS||d.BuildLabel?.split('-')[0]
  const core=d.CoreVersion||d.BuildLabel?.split(' ')[1]
- return '<p class="deviceMeta">'+esc([os[platform]||platform||'系统未知','应用 '+(d.AppVersion||'未上报'),'核心 '+(core||'未上报')].join('　·　'))+'</p>'
+ return '<span class="deviceMeta">'+esc(os[platform]||platform||'系统未知')+'</span>'+
+  '<span class="deviceVersions"><span>运行中应用 <b>'+esc(d.AppVersion||'未上报')+'</b></span>'+
+  '<span>转发核心 <b>'+esc(core||'未上报')+'</b></span></span>'
 }
 function deviceDate(at){return at?new Date(at*1000).toLocaleString():'未上报'}
 function drawDevices(d){
@@ -1029,14 +1031,37 @@ function skipVersion(version){
 function releaseRequest(download=false,signal){
  return fetch('/api/sync',{method:'POST',signal,headers:{'X-PortRelay':'save','Content-Type':'application/json'},body:JSON.stringify({Action:download?'getUpdate':'checkUpdate'})})
 }
+function packageVersion(d){
+ return d.available&&(d.newVersion||/^可更新到\s+(\S+)/.exec(d.status||'')?.[1])
+}
+// Minimum native shell for each desktop platform. Raise only for required
+// shell changes. Older cores return platform and shell together in local.
+const shellMinimum={darwin:'1.1.0',windows:'1.1.0'}
+function olderVersion(a,b){
+ if(!/^\d+\.\d+\.\d+$/.test(a)||!/^\d+\.\d+\.\d+$/.test(b))return false
+ const right=b.split('.').map(Number)
+ for(const [i,n] of a.split('.').map(Number).entries())if(n!==right[i])return n<right[i]
+ return false
+}
+function needsInstall(d){
+ const target=packageVersion(d)
+ if(!target)return false
+ if(d.installRequired!=null)return d.installRequired===true||d.installRequired==='yes'
+ const [platform,shell]=(d.local||'').split(' ')
+ if(shell===target||olderVersion(target,shell))return false
+ const os=platform.split('-')[0]
+ if(os==='android')return !d.newCore&&d.core!==target
+ const minimum=shellMinimum[os]
+ if(!minimum)return false
+ return olderVersion(shell,minimum)&&!olderVersion(target,minimum)
+}
 function offerRelease(d){
- const app=d.available&&(d.newVersion||/^可更新到\s+(\S+)/.exec(d.status||'')?.[1])
- const items=[[app,'应用'],[d.newCore,'转发核心']].filter(([v])=>v&&!versionSkipped(v))
- if(!items.length)return
+ const app=packageVersion(d)
+ if(!needsInstall(d)||versionSkipped(app))return
  noticeInfo=d
- noticeVersions=[...new Set(items.map(([v])=>v))]
- $('noticeTitle').textContent='发现新版本 '+noticeVersions.join(' / ')
- $('noticeText').textContent=items.map(([v,label])=>label+' '+v).join(' · ')+' 可用。查看更新后可选择下载或切换核心。'
+ noticeVersions=[app]
+ $('noticeTitle').textContent='发现新版本 '+app
+ $('noticeText').textContent='此版本需要安装应用才能完成更新。'
  releaseNotice.showModal()
 }
 function releaseBlocked(){
@@ -1065,6 +1090,7 @@ async function autoRelease(){
   if(serial!==releaseSerial)return
   if(suspended()||releaseBlocked()){releaseDue=Date.now()+30000;return}
   releaseDue=Date.now()+releaseInterval
+  if(!$('updates').hidden&&$('openRelease').hidden)showRelease(d)
   offerRelease(d)
  }catch{}finally{releaseBusy=false;scheduleRelease()}
 }
@@ -1077,10 +1103,18 @@ $('reviewVersion').onclick=()=>{
  showRelease(noticeInfo)
  $('updates').scrollIntoView({block:'center'})
 }
+function versionRow(label,value,hint){
+ return '<span class="versionRow"><span>'+esc(label)+'</span><b>'+esc(String(value||'未上报'))+'</b><span>'+esc(hint||'')+'</span></span>'
+}
 function showRelease(d){
  const get=$('getRelease'),open=$('openRelease'),status=$('releaseStatus')
  open.hidden=true
- status.textContent='应用 · '+d.local+' · '+d.status+'\n转发核心 · '+d.core+(d.newCore?' → '+d.newCore:'')+'  ·  策略 v'+d.rules+(d.last?'\n'+d.last:'')+'\n'+d.nodes
+ const target=packageVersion(d),required=needsInstall(d)
+ const appStatus=target?(required?'需要安装 '+target:'完整安装包 '+target+'（可选）'):d.status
+ const coreStatus=d.newCore?'可切换至 '+d.newCore:required&&d.local?.startsWith('android-')?'随应用更新':d.last||'运行中'
+ status.innerHTML=versionRow('运行中应用',d.local,appStatus)+versionRow('转发核心',d.core,coreStatus)+
+  (d.nodes?'<details><summary>中转节点版本</summary>'+esc(d.nodes)+'</details>':'')
+ $('getRelease').textContent=required?'下载并校验安装包':'下载完整安装包'
  $('upgradeCore').hidden=!d.newCore
  $('rollbackCore').hidden=!d.rollback
  $('rollbackRules').hidden=!d.ruleRollback
@@ -1133,7 +1167,7 @@ async function refreshWeb(manual=false,reset=false){
   webChecked=Date.now()
   // The cache may already have been refreshed by another window or the core.
   webPending=webPending||manual||!!d.changed
-  status.textContent=webPending?'页面已就绪，结束编辑后自动刷新':d.source+' · '+d.version+' · 策略 v'+d.rules
+  status.innerHTML=versionRow('管理页面',d.version,webPending?'结束编辑后自动刷新':d.source)+versionRow('调度策略',d.rules?'v'+d.rules:'','随页面动态更新')
   applyWebUpdate()
  }catch(e){if(manual)status.textContent=e.message}finally{webChecking=false}
 }
