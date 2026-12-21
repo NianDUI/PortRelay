@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -348,6 +349,45 @@ func TestLANAssistedTransport(t *testing.T) {
 		t.Fatal("loopback listener replaced")
 	}
 	checkDirect("after-network-change")
+	// A standalone fixture has no periodic sync agent. Renew the real
+	// authorization via the backup port without overriding policyTTL.
+	if os.Getenv("PORTRELAY_LAN_SOAK") == "1" {
+		startSoak := time.Now()
+		nextRefresh := time.Now()
+		refresh := func() {
+			ra, err := exchange(ctx, node, ca, syncReq{Op: "pull"})
+			must(err)
+			rb, err := exchange(ctx, node, cb, syncReq{Op: "pull"})
+			must(err)
+			if ra.LAN == nil || rb.LAN == nil {
+				t.Fatal("policy not granted")
+			}
+			s.setLANPolicy(ra.LAN)
+			c.setLANPolicy(rb.LAN)
+			t.Log("authorized via backup", time.Since(startSoak))
+			nextRefresh = time.Now().Add(40 * time.Second)
+		}
+		for i := 0; i < 150; i++ {
+			if time.Now().After(nextRefresh) {
+				refresh()
+			}
+			if i == 30 || i == 90 {
+				left, right := clientLink.direct.Load(), s.lan.links[y].direct.Load()
+				c.lan.networkChanged()
+				s.lan.networkChanged()
+				waitFor("both endpoints reconnect", 25*time.Second, func(l *lanLink) bool {
+					d := l.direct.Load()
+					return d != nil && d != left && d != right && d.ready() && l.relayed.Load()
+				})
+			}
+			echo(fmt.Sprintf("alive-%d", i))
+			if i%15 == 0 {
+				t.Log(i, time.Since(startSoak))
+			}
+			time.Sleep(time.Until(startSoak.Add(time.Duration(i+1) * 2 * time.Second)))
+		}
+		t.Log("150 pairs on original sockets", time.Since(startSoak))
+	}
 	// Now stop both transports and discovery.
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
 		if d := link.direct.Load(); d != nil {

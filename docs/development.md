@@ -73,6 +73,16 @@ git push origin refs/tags/v1.1.13
 
 当本机到中转节点的上传速度较低时，可在 GitHub 正式发布后运行 `./scripts/fleet.sh pull [节点清单]`。本机需要与公开版本一致的签名 dist，目标节点需要 curl 或 GNU Wget、sha256sum 和 GitHub HTTPS 访问能力。脚本先验证本地签名与文件，再通过 SSH 发送版本、构建号和摘要。节点以 portrelay 用户下载清单及本架构的 Linux 核心。两份摘要均匹配后才提交给管理进程验证签名和切换。仅支持公开发布，无需在节点保存 GitHub 令牌。仅发布到应用内通道时继续使用 `core`。同一节点一次只运行一种升级方式。
 
+## 虚拟局域网长连接回归
+
+在回环环境保持同一组 TCP 和 UDP 套接字五分钟，完成 150 轮双协议回显。测试会在主控制端口失效后，使用备用端口和两端证书重新获取成员授权，并在第 30 和 90 轮后同时重建两端传输。默认测试跳过五分钟阶段。
+
+```sh
+PORTRELAY_LAN_SOAK=1 go test -race -count=1 -timeout=11m -run '^TestLANAssistedTransport$' -v ./internal/core
+```
+
+本测试不修改系统网络，不能替代真实跨运营商断网验收。
+
 ## Android 模拟器切网回归
 
 在 Apple Silicon Mac 上安装 Android SDK 的 emulator、platform-tools 和 `system-images;android-31;google_apis;arm64-v8a`。如 SDK 位于非默认目录，设置 `ANDROID_HOME`。构建 APK 后在仓库根目录运行 `python3 scripts/test-android-switch.py`。
