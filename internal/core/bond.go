@@ -307,6 +307,16 @@ func (s *bondSession) run(first *bondLane) {
 				continue
 			}
 			l := bestLane(lanes, len(p.data))
+			// A lost delivery barrier can hold all surviving lanes' ACKs.
+			// Permit just the oldest retransmission past the byte window.
+			// Keep queue space for ACKs and never block the session loop.
+			if l == nil && i == base && !p.at.IsZero() {
+				for _, peer := range lanes {
+					if len(peer.out) < bondWindow && (l == nil || peer.rtt < l.rtt) {
+						l = peer
+					}
+				}
+			}
 			if l == nil {
 				break
 			}

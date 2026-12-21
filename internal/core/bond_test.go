@@ -191,3 +191,51 @@ func TestBondEarlyAck(t *testing.T) {
 	}
 	check(bondAckGroup)
 }
+
+// If the receiver is waiting for block zero, later ACKs may be outstanding
+// when the first lane dies. The surviving lane must be able to fill the gap.
+func TestBondResendAtCapacity(t *testing.T) {
+	left, right := net.Pipe()
+	a, first := net.Pipe()
+	b, second := net.Pipe()
+	for _, c := range []net.Conn{left, right, a, first, b, second} {
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		t.Cleanup(func() { c.Close() })
+	}
+	s := newBond(t.Context(), left, nil)
+	defer s.cancel()
+	slow := newLane(a, bondHello{Host: "slow", Mbps: .1}, nil)
+	spare := newLane(b, bondHello{Host: "spare", Mbps: .8}, nil)
+	spare.rtt = time.Millisecond
+	go s.run(slow)
+	read := func(c net.Conn, seq uint64) {
+		t.Helper()
+		packet := make([]byte, 12+bondBlock)
+		if _, e := io.ReadFull(c, packet); e != nil {
+			t.Fatalf("block %d: %v", seq, e)
+		}
+		if binary.BigEndian.Uint64(packet) != seq || !bytes.Equal(packet[12:], bytes.Repeat([]byte{byte(seq)}, bondBlock)) {
+			t.Fatalf("wrong payload for %d", seq)
+		}
+	}
+	send := func(i uint64) {
+		t.Helper()
+		if _, e := right.Write(bytes.Repeat([]byte{byte(i)}, bondBlock)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	send(0)
+	read(first, 0)
+	select {
+	case s.joins <- spare:
+	case <-time.After(time.Second):
+		t.Fatal("join failed")
+	}
+	for i := uint64(1); i <= 4; i++ {
+		send(i)
+		read(second, i)
+	}
+	first.Close()
+	second.SetReadDeadline(time.Now().Add(time.Second))
+	read(second, 0)
+}
