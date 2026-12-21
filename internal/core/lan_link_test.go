@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,28 +351,31 @@ func TestLANAssistedTransport(t *testing.T) {
 		t.Fatal("loopback listener replaced")
 	}
 	checkDirect("after-network-change")
-	// A standalone fixture has no periodic sync agent. Renew the real
-	// authorization via the backup port without overriding policyTTL.
+	// Exercise the same background sync loop as an Android service.
+	// Neither device shares status or manually extends its policy TTL.
 	if os.Getenv("PORTRELAY_LAN_SOAK") == "1" {
 		startSoak := time.Now()
-		nextRefresh := time.Now()
-		refresh := func() {
-			ra, err := exchange(ctx, node, ca, syncReq{Op: "pull"})
-			must(err)
-			rb, err := exchange(ctx, node, cb, syncReq{Op: "pull"})
-			must(err)
-			if ra.LAN == nil || rb.LAN == nil {
-				t.Fatal("policy not granted")
-			}
-			s.setLANPolicy(ra.LAN)
-			c.setLANPolicy(rb.LAN)
-			t.Log("authorized via backup", time.Since(startSoak))
-			nextRefresh = time.Now().Add(40 * time.Second)
+		soakCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{}, 2)
+		startAgent := func(m *manager, cert tls.Certificate, owner bool) {
+			agent := newSyncAgent(m)
+			agent.cert = cert
+			agent.view.Owner = owner
+			agent.background = true
+			go func() {
+				agent.run(soakCtx)
+				done <- struct{}{}
+			}()
 		}
+		startAgent(s, ca, true)
+		startAgent(c, cb, false)
+		finish := sync.OnceFunc(func() {
+			stop()
+			<-done
+			<-done
+		})
+		defer finish()
 		for i := 0; i < 150; i++ {
-			if time.Now().After(nextRefresh) {
-				refresh()
-			}
 			if i == 30 || i == 90 {
 				left, right := clientLink.direct.Load(), s.lan.links[y].direct.Load()
 				c.lan.networkChanged()
@@ -385,6 +390,15 @@ func TestLANAssistedTransport(t *testing.T) {
 				t.Log(i, time.Since(startSoak))
 			}
 			time.Sleep(time.Until(startSoak.Add(time.Duration(i+1) * 2 * time.Second)))
+		}
+		finish()
+		for _, device := range []*manager{s, c} {
+			device.Lock()
+			until := device.lan.until
+			device.Unlock()
+			if !until.After(startSoak.Add(2 * policyTTL)) {
+				t.Fatal("background did not renew LAN policy")
+			}
 		}
 		t.Log("150 pairs on original sockets", time.Since(startSoak))
 	}

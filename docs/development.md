@@ -75,7 +75,7 @@ git push origin refs/tags/v1.1.13
 
 ## 虚拟局域网长连接回归
 
-在回环环境保持同一组 TCP 和 UDP 套接字五分钟，完成 150 轮双协议回显。测试会在主控制端口失效后，使用备用端口和两端证书重新获取成员授权，并在第 30 和 90 轮后同时重建两端传输。默认测试跳过五分钟阶段。
+在回环环境保持同一组 TCP 和 UDP 套接字五分钟，完成 150 轮双协议回显。测试会在主控制端口失效后，运行两端的后台同步循环，关闭状态共享，通过备用端口自动续期并核对授权有效期，并在第 30 和 90 轮后同时重建两端传输。默认测试跳过五分钟阶段。
 
 ```sh
 PORTRELAY_LAN_SOAK=1 go test -race -count=1 -timeout=11m -run '^TestLANAssistedTransport$' -v ./internal/core

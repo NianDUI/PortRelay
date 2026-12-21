@@ -345,6 +345,28 @@ func TestDeviceSync(t *testing.T) {
 		if len(grant.LAN.Rules) != 1 {
 			t.Fatal("no grant")
 		}
+		// An enrolled device needs to renew even if the user has not
+		// opted into sharing remote status. Do not start a real listener.
+		bg := &manager{}
+		bg.lan.cfg = lan.Config{Enabled: true, Managed: true}
+		defer bg.setLANPolicy(nil)
+		hidden := &syncAgent{m: bg, local: localSync{Nodes: []syncNode{master}}, cert: a.cert, background: true, seq: grant.Sequence}
+		refresh := func(want int) {
+			t.Helper()
+			check, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			delay := hidden.step(check)
+			if check.Err() != nil || delay != 0 || bg.lan.policy == nil || len(bg.lan.policy.Rules) != want || time.Until(bg.lan.until) <= 0 {
+				t.Fatalf("background authorization missing: delay=%v rules=%d policy=%v", delay, want, bg.lan.policy)
+			}
+			if hidden.seq != grant.Sequence {
+				t.Fatal("background advanced config cursor")
+			}
+			if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteView", ID: id}); err == nil {
+				t.Fatal("background disclosed status without opt-in")
+			}
+		}
+		refresh(1)
 		view := call(master, a.cert, syncReq{Op: "watch"}).LAN
 		if len(view.Members) != 2 || len(view.Rules) != 1 {
 			t.Fatal("watch missing policy")
@@ -358,6 +380,7 @@ func TestDeviceSync(t *testing.T) {
 		if len(denied.Rules) != 0 {
 			t.Fatal("revocation failed")
 		}
+		refresh(0)
 		q.Base = denied.Revision
 		q.Op = "lanGrant"
 		call(master, adminKey, q)

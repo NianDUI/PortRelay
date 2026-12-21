@@ -137,7 +137,7 @@ func (a *syncAgent) reconnect() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.pause || a.commands > 0 || !a.view.Enabled || (a.background && a.remote.level == "") {
+	if a.pause || a.commands > 0 || !a.view.Enabled {
 		return
 	}
 	if a.reading && a.cancel != nil {
@@ -572,16 +572,24 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 	}()
 	view := a.status()
 	if background {
-		// Use the existing authenticated long poll for opted-in status only.
-		// Don't apply, publish or acknowledge config changes while hidden.
-		if view.Owner || view.RemoteLevel == "" || a.local.Pending {
+		// Managed LAN authorization is independent of status sharing.
+		// Renew only from the authenticated primary and never advance
+		// the foreground config cursor or run a command in this branch.
+		a.m.Lock()
+		managed := !a.m.paused && a.m.lan.cfg.Enabled && a.m.lan.cfg.Managed
+		a.m.Unlock()
+		share := !view.Owner && view.RemoteLevel != ""
+		if a.local.Pending || (!managed && !share) {
 			return time.Hour
 		}
-		if a.backgroundSeq == 0 {
+		if a.backgroundSeq == 0 && !managed {
 			a.backgroundSeq = a.seq
 		}
-		q := syncReq{Op: "watch", Sequence: a.backgroundSeq, deviceReport: deviceReport{LastSync: view.Last},
-			Snapshot: a.m.remoteSnapshot("status", view.RemoteResult)}
+		q := syncReq{Op: "watch", Sequence: a.backgroundSeq}
+		q.LastSync = view.Last
+		if share {
+			q.Snapshot = a.m.remoteSnapshot("status", view.RemoteResult)
+		}
 		res, err := exchange(ctx, a.local.Nodes[0], a.cert, q)
 		if ctx.Err() != nil {
 			return 0
@@ -591,6 +599,9 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 				a.m.setLANPolicy(nil)
 			}
 			return 30 * time.Second
+		}
+		if managed {
+			a.m.setLANPolicy(res.LAN)
 		}
 		a.backgroundSeq = res.Sequence
 		return 0
