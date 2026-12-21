@@ -57,6 +57,7 @@ type syncAgent struct {
 	cert          tls.Certificate
 	seq           int64
 	backgroundSeq int64 // protected by op, never advances the foreground config cursor
+	bgHadPolicy   bool
 	mu            sync.Mutex
 	view          syncView
 	cancel        context.CancelFunc
@@ -577,12 +578,18 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		// the foreground config cursor or run a command in this branch.
 		a.m.Lock()
 		managed := !a.m.paused && a.m.lan.cfg.Enabled && a.m.lan.cfg.Managed
+		// A normal watch can outlast a lease even on a healthy connection.
+		// Ask immediately when the previous lease cannot cover a full
+		// watch. A reply without a policy must resume normal polling.
+		renew := managed && a.bgHadPolicy && time.Until(a.m.lan.until) <= syncWatchDelay
 		a.m.Unlock()
 		share := !view.Owner && view.RemoteLevel != ""
 		if a.local.Pending || (!managed && !share) {
 			return time.Hour
 		}
-		if a.backgroundSeq == 0 && !managed {
+		if renew {
+			a.backgroundSeq = 0
+		} else if a.backgroundSeq == 0 && !managed {
 			a.backgroundSeq = a.seq
 		}
 		q := syncReq{Op: "watch", Sequence: a.backgroundSeq}
@@ -603,10 +610,12 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		if managed {
 			a.m.setLANPolicy(res.LAN)
 		}
+		a.bgHadPolicy = managed && res.LAN != nil
 		a.backgroundSeq = res.Sequence
 		return 0
 	}
 	a.backgroundSeq = 0
+	a.bgHadPolicy = false
 	current := a.current()
 	q := syncReq{Op: "pull"}
 	if !a.local.Pending && a.seq != 0 {

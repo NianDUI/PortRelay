@@ -27,6 +27,7 @@ import (
 
 const syncALPN = "portrelay-sync/1"
 const maxSync = 4 << 20
+const syncWatchDelay = 42 * time.Second
 
 type syncNode struct {
 	ControlBackup int `json:",omitempty"`
@@ -307,7 +308,7 @@ func (h *syncHub) serve(conn *tls.Conn) {
 	}
 	var slot *remoteSlot
 	var wake chan struct{}
-	delay := 42 * time.Second
+	delay := syncWatchDelay
 	id := fingerprint(raw)
 	if q.Op == "watch" && h.allowed(raw, q.Op) && h.primary() {
 		slot = h.receiveStatus(id, q.Snapshot, time.Now().Unix())

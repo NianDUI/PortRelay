@@ -367,6 +367,14 @@ func TestDeviceSync(t *testing.T) {
 			}
 		}
 		refresh(1)
+		// Both devices can come back online after the lease expired
+		// without any change to the registry sequence.
+		bg.Lock()
+		bg.lan.until = time.Now().Add(syncWatchDelay / 2)
+		bg.Unlock()
+		refresh(1)
+		bg.setLANPolicy(nil)
+		refresh(1)
 		view := call(master, a.cert, syncReq{Op: "watch"}).LAN
 		if len(view.Members) != 2 || len(view.Rules) != 1 {
 			t.Fatal("watch missing policy")
@@ -385,6 +393,18 @@ func TestDeviceSync(t *testing.T) {
 		q.Op = "lanGrant"
 		call(master, adminKey, q)
 		call(master, a.cert, syncReq{Op: "lanRelease"})
+		// No membership means no policy. Never spin on a missing lease.
+		check, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if hidden.step(check) != 0 || check.Err() != nil || bg.lan.policy != nil || hidden.bgHadPolicy || hidden.backgroundSeq == 0 {
+			t.Fatal("released device retained a lease or lost its watch cursor")
+		}
+		wait, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer stop()
+		hidden.step(wait)
+		if wait.Err() == nil {
+			t.Fatal("released device repeated an immediate poll")
+		}
 		if len(call(master, adminKey, syncReq{Op: "lanPolicy"}).LAN.Rules) != 0 {
 			t.Fatal("address reused with old grants")
 		}
