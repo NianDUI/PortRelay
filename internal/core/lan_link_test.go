@@ -183,10 +183,12 @@ func TestLANAssistedTransport(t *testing.T) {
 		t.Fatalf("superseded stream did not close: %v", err)
 	}
 	c := start(b, y, x, lan.Public(ka), pb, front.Addr().(*net.TCPAddr).Port, false)
-	wait := func(label string, pred func(*lanLink) bool) {
+	waitFor := func(label string, limit time.Duration, pred func(*lanLink) bool) {
 		t.Helper()
-		for end := time.Now().Add(10 * time.Second); ; {
+		start := time.Now()
+		for end := start.Add(limit); ; {
 			if pred(s.lan.links[y]) && pred(c.lan.links[x]) {
+				t.Log(label, time.Since(start))
 				return
 			}
 			if time.Now().After(end) {
@@ -194,6 +196,10 @@ func TestLANAssistedTransport(t *testing.T) {
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
+	}
+	wait := func(label string, pred func(*lanLink) bool) {
+		t.Helper()
+		waitFor(label, 10*time.Second, pred)
 	}
 	wait("relay", func(l *lanLink) bool { return l.relayed.Load() })
 	wait("direct", func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
@@ -318,7 +324,11 @@ func TestLANAssistedTransport(t *testing.T) {
 	recovered, err := startQUIC(ctx, backup.Addr().String(), config{}, srv, mesh)
 	must(err)
 	defer recovered.Close()
-	wait("discovery on backup", func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
+	// Discovery retries after 5s. The primary can consume another 3.5s
+	// before the backup, then the hub checks for peer changes every 2s and
+	// each endpoint probes every second. Allow one missed retry if the
+	// backup was still down while we checked the repaired relay.
+	waitFor("discovery on backup", 30*time.Second, func(l *lanLink) bool { d := l.direct.Load(); return d != nil && d.ready() })
 	checkDirect("direct-after-total-loss")
 	// Now stop both transports and discovery.
 	for _, link := range []*lanLink{s.lan.links[y], c.lan.links[x]} {
