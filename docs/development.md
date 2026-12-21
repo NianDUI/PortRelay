@@ -152,3 +152,7 @@ go test -count=1 -v -run '^TestMeshLive$' ./internal/core
 ```
 
 测试会核对同目录的同步名单、节点证书及主备控制端口。测试使用正常的目标 TCP 建连和节点间测速，会产生探测记录及网络费用。每条多跳候选传输最多 512 KiB 测速载荷，连接测试限时 20 秒。结果反映入口至出口之间的吞吐量。至少一条达到指定跳数的路径完成测速才通过。短路径成功无法代替长路径验收，通过也不代表所有排列均可用。日志可能包含节点地址，分享前请脱敏。
+
+## Windows UDP 回归
+
+主模块的最低 Go 版本为 1.26.2。Go 1.26.0 与 1.26.1 的 Windows 异步 UDP 接收存在[栈内存损坏风险](https://github.com/golang/go/commit/1a44be4cecdc742ac6cce9825f9ffc19857c99f3)。[首次异常](https://github.com/NianDUI/PortRelay/actions/runs/50729770130/attempts/1)发生在 Go 1.26.0 关闭发现连接时，堆栈停在 `runtime.deferreturn`。这与[上游报告](https://github.com/golang/go/issues/80195)相符，但未能独立确认因果关系。最低版本和发行工具链均应通过全仓测试和三轮受管局域网中断恢复测试。

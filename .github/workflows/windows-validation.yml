@@ -76,3 +76,5 @@ jobs:
       - name: Core regression
         if: success() || failure()
         run: go test -count=1 ./...
+      - name: Repeat assisted LAN disconnect and recovery on minimum Go
+        run: go test -count=3 -timeout=6m -run '^TestLANAssistedTransport$' -v ./internal/core
