@@ -499,3 +499,7 @@ body:not([data-view=all]) #relayPower{display:none}
 .pathTrend{padding:12px;background:var(--tile);border-radius:12px;margin:10px 0;font-size:12px;overflow-wrap:anywhere}
 .pathTrend>span{margin-left:12px;color:var(--secondary)}
 .pathTrend .nodeTrend{min-width:0}
+.releaseNodes .versionRow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:680px){
+ .releaseNodes .versionRow{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+}

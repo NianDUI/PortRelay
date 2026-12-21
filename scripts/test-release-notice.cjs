@@ -81,6 +81,8 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
    await p.waitForFunction(()=>$('autoCoreToggle').getAttribute('aria-checked')==='true')
    assert.equal(device.AutoCore,true)
   }
+  const list=await p.evaluate(()=>releaseNodes('one · linux-amd64 1.2.13 · 已是最新\ntwo · 不可用',[{host:'one'},{host:'two'},{host:'third'},{host:'external',type:'tcp'}]))
+  for(const label of ['中转节点版本 · 4','已是最新','版本查询失败','未列入设备同步节点','外部 TCP'])assert(list.includes(label))
   assert.deepEqual(errors,[])
   await p.close()
  }

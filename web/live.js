@@ -1145,6 +1145,21 @@ $('reviewVersion').onclick=()=>{
 function versionRow(label,value,hint){
  return '<span class="versionRow"><span>'+esc(label)+'</span><b>'+esc(String(value||'未上报'))+'</b><span>'+esc(hint||'')+'</span></span>'
 }
+function releaseNodes(text,relays){
+ const entries=new Map()
+ for(const line of (text||'').split('\n')){
+  const [host,build,hint]=line.split(' · ')
+  if(!host||!build)continue
+  entries.set(host,[build==='不可用'?'未获取':build,build==='不可用'?'版本查询失败':hint])
+ }
+ for(const node of relays||[]){
+  if(!node.host||entries.has(node.host))continue
+  entries.set(node.host,['—',node.disabled?'已停用':node.type==='tcp'?'外部 TCP，无托管核心':'未列入设备同步节点'])
+ }
+ if(!entries.size)return ''
+ const rows=[...entries].map(([host,[build,hint]])=>versionRow(host,build,hint)).join('')
+ return '<details class="releaseNodes"><summary>中转节点版本 · '+entries.size+'</summary>'+rows+'</details>'
+}
 function showRelease(d){
  const get=$('getRelease'),open=$('openRelease'),status=$('releaseStatus')
  open.hidden=true
@@ -1152,7 +1167,7 @@ function showRelease(d){
  const appStatus=target?(required?'需要安装 '+target:'完整安装包 '+target+'（可选）'):d.status
  const coreStatus=d.newCore?'可切换至 '+d.newCore:required&&d.local?.startsWith('android-')?'随应用更新':d.last||'运行中'
  status.innerHTML=versionRow('运行中应用',d.local,appStatus)+versionRow('转发核心',d.core,coreStatus)+
-  (d.nodes?'<details><summary>中转节点版本</summary>'+esc(d.nodes)+'</details>':'')
+  releaseNodes(d.nodes,state?.config?.relays)
  $('getRelease').textContent=required?'下载并校验安装包':'下载完整安装包'
  $('upgradeCore').hidden=!d.newCore
  $('rollbackCore').hidden=!d.rollback
