@@ -7,6 +7,22 @@ import java.nio.file.Files;
 
 public class Relay extends Service {
  static volatile Process core;
+ // All lifecycle callbacks and core restarts run on the main thread.
+ // The child starts in read-only mode and consumes these bytes in order,
+ // even before its HTTP listener or the Activity's WebView is ready.
+ private static boolean foreground;
+ static void visibility(boolean visible){
+  foreground=visible;
+  Process p=core;
+  if(p==null)return;
+  OutputStream pipe=p.getOutputStream();
+  try{
+   pipe.write(visible?1:0);
+   pipe.flush();
+  }catch(IOException failed){
+   try{pipe.close();}catch(IOException ignored){}
+  }
+ }
  static volatile String failure;
  android.os.FileObserver observer;
  NetworkMonitor networks;
@@ -40,8 +56,10 @@ public class Relay extends Service {
     builder.environment().put("PORTRELAY_NETWORKS",routes.getPath());
     builder.environment().put("PORTRELAY_POWER",new File(dir,"power-local.json").getPath());
     builder.environment().put("PORTRELAY_MANAGED","1");
+    builder.environment().put("PORTRELAY_VISIBILITY_PIPE","1");
     Process p=builder.start();
     core=p;
+    visibility(foreground);
     new Thread(()->{
      try{
       int code=p.waitFor();

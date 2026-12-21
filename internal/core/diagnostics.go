@@ -155,6 +155,7 @@ func (m *manager) switchNetwork(id string) {
 	if id == m.network || m.paused {
 		return
 	}
+	m.agent.reconnect()
 	previous, meters := m.network, m.meters
 	m.network = id
 	m.meters = map[string]*capacity{}

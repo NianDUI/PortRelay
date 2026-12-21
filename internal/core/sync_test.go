@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -431,6 +432,81 @@ func TestDeviceSync(t *testing.T) {
 	})
 	a.local.Pending = true
 	must(a.record(out, "", false))
+	t.Run("ResumeWatch", func(t *testing.T) {
+		// Wait for a real authenticated long poll, then simulate Android
+		// waking on the same network without a config or sequence change.
+		a.remote.level = "diagnostics"
+		m.agent = a
+		m.network = networkID()
+		oldGeneration := m.udpGeneration
+		watchCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); a.run(watchCtx) }()
+		defer func() {
+			stop()
+			<-done
+			a.remote = remoteControl{}
+			a.background = false
+			m.agent = nil
+			m.network = ""
+			h.Lock()
+			h.receiveStatus(id, nil, time.Now().Unix())
+			h.Unlock()
+		}()
+		wait := func(previous *remoteSnapshot) *remoteSnapshot {
+			t.Helper()
+			for watchCtx.Err() == nil {
+				h.Lock()
+				var snapshot *remoteSnapshot
+				if slot := h.remote[id]; slot != nil {
+					snapshot = slot.snapshot
+				}
+				h.Unlock()
+				if snapshot != nil && snapshot != previous {
+					return snapshot
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatal("no fresh status within 5s")
+			return nil
+		}
+		reader, writer := io.Pipe()
+		exited := make(chan struct{})
+		go func() { defer close(exited); a.visibilityLoop(reader) }()
+		defer func() { writer.Close(); <-exited; reader.Close() }()
+		setVisibility := func(value byte) {
+			t.Helper()
+			if _, err := writer.Write([]byte{value}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := wait(nil)
+		if before.Level != "diagnostics" {
+			t.Fatal("missing interactive diagnostics")
+		}
+		setVisibility(0)
+		hidden := wait(before)
+		if hidden.Level != "status" {
+			t.Fatal("background snapshot should be read-only")
+		}
+		if _, err := exchange(ctx, master, adminKey, syncReq{Op: "remoteAsk", ID: id, Kind: "speed"}); err == nil {
+			t.Fatal("background speed request accepted")
+		}
+		m.refreshNetwork(ctx, true)
+		updated := wait(hidden)
+		setVisibility(1)
+		resumed := wait(updated)
+		if resumed.Level != "diagnostics" {
+			t.Fatal("foreground permissions not restored")
+		}
+		writer.Close()
+		if wait(resumed).Level != "status" {
+			t.Fatal("lost visibility pipe did not downgrade")
+		}
+		if m.udpGeneration != oldGeneration {
+			t.Fatal("screen wake reset forwarding")
+		}
+	})
 	if _, e = a.action(ctx, syncAction{Action: "rename", Name: "  手机一  "}); e != nil {
 		t.Fatal(e)
 	}
@@ -703,5 +779,43 @@ func TestLegacyWriterProtection(t *testing.T) {
 	}
 	if err := (registry{}).checkWriterSchema(syncReq{Op: "push"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSyncReconnectScope(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		reading, paused, command, enabled bool
+		cancel, wake                      bool
+	}{
+		{"watch", true, false, false, true, true, true},
+		{"write or backoff", false, false, false, true, false, true},
+		{"paused", true, true, false, true, false, false},
+		{"interactive", true, false, true, true, false, false},
+		{"unpaired", true, false, false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a := &syncAgent{wake: make(chan struct{}, 1), cancel: cancel, reading: tc.reading, pause: tc.paused, view: syncView{Enabled: tc.enabled}}
+			if tc.command {
+				a.commands++
+			}
+			a.reconnect()
+			a.reconnect()
+			if (ctx.Err() != nil) != tc.cancel || (len(a.wake) == 1) != tc.wake {
+				t.Fatalf("canceled=%v wake=%d", ctx.Err(), len(a.wake))
+			}
+		})
+	}
+}
+
+func TestStartupVisibility(t *testing.T) {
+	for _, signals := range []string{"", "\x01\x00", "\x01\xff", "\x01"} {
+		a := &syncAgent{background: true, wake: make(chan struct{}, 1)}
+		a.visibilityLoop(strings.NewReader(signals))
+		if !a.background {
+			t.Fatal("startup pause or pipe loss must leave the core read-only")
+		}
 	}
 }

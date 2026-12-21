@@ -134,11 +134,11 @@ public class Main extends Activity {
  }
  void visibility(boolean on){
   if(web==null)return;
-  String cmd="window.setRelayVisible&&window.setRelayVisible("+on+");fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify({Action:'"+(on?"resume":"pause")+"'})})";
+  String cmd="window.setRelayVisible&&window.setRelayVisible("+on+");";
   web.evaluateJavascript(cmd,null);
   if(on&&scanned!=null){web.evaluateJavascript("window.receivePairCode("+JSONObject.quote(scanned)+")",null);scanned=null;}
  }
- protected void onResume(){super.onResume();shown=true;if(web!=null)web.onResume();visibility(true);}
- protected void onPause(){shown=false;visibility(false);if(web!=null)web.onPause();super.onPause();}
+ protected void onResume(){super.onResume();shown=true;Relay.visibility(true);if(web!=null)web.onResume();visibility(true);}
+ protected void onPause(){shown=false;Relay.visibility(false);visibility(false);if(web!=null)web.onPause();super.onPause();}
  protected void onDestroy(){if(web!=null)web.destroy();super.onDestroy();}
 }

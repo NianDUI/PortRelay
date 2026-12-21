@@ -70,11 +70,13 @@ def check(adb, tcp, udp):
     api(cfg)
     # Reuse the client endpoint throughout. A new random source port on
     # each handover would sidestep a stale UDP association.
-    udp_port = 28173
-    for want in ["eth0", "wlan0", "eth0", "wlan0"]:
-        preferred, other = ("wifi", "data") if want == "wlan0" else ("data", "wifi")
-        adb("shell", "svc", preferred, "enable")
-        adb("shell", "svc", other, "disable")
+    # The Android shell can split "printf | nc" into hundreds of writes.
+    # Give nc a complete regular file so each read sends one datagram.
+    def send_udp(token, endpoint, options):
+        path = "/data/local/tmp/portrelay-echo"
+        return adb("shell", f"printf {token} > {path} && toybox nc -4 -u {options} {endpoint} < {path}")
+
+    def ready(want):
         # A cold boot can briefly announce wlan0, withdraw it, and add
         # it again. Require a stable choice on both sides of the direct
         # readiness checks. Never retry a failed PortRelay echo.
@@ -93,8 +95,15 @@ def check(adb, tcp, udp):
                 stable = 0
                 time.sleep(0.3)
                 continue
-            probe = secrets.token_hex(16)
-            echoed = adb("shell", f"printf {probe} | toybox nc -4 -u -w 3 -q 1 10.0.2.2 {tcp.server_address[1]}")
+            # During DHCP Android may advertise the interface before the
+            # route is usable. This is a direct readiness probe only.
+            probe = secrets.token_hex(400)
+            try:
+                echoed = send_udp(probe, f"10.0.2.2 {tcp.server_address[1]}", "-w 3 -q 1")
+            except subprocess.CalledProcessError:
+                stable = 0
+                time.sleep(0.3)
+                continue
             if echoed == probe and api()["interfaces"].get(target) == want:
                 stable += 1
                 if stable == 2:
@@ -103,10 +112,34 @@ def check(adb, tcp, udp):
                 stable = 0
         else:
             raise RuntimeError("Emulator route or direct UDP unavailable", want, previous)
+
+    udp_port = 28173
+    for index, want in enumerate(["eth0", "wlan0", "eth0", "wlan0"]):
+        preferred, other = ("wifi", "data") if want == "wlan0" else ("data", "wifi")
+        adb("shell", "svc", preferred, "enable")
+        adb("shell", "svc", other, "disable")
+        ready(want)
+        if index == 1:
+            # Only the verified disposable AVD receives these key events.
+            for key, power in [("KEYCODE_SLEEP", "Asleep"), ("KEYCODE_WAKEUP", "Awake")]:
+                adb("shell", "input", "keyevent", key)
+                for _ in range(30):
+                    if "mWakefulness=" + power in adb("shell", "dumpsys", "power"):
+                        break
+                    time.sleep(0.2)
+                else:
+                    raise RuntimeError("Emulator power transition failed", power)
+                time.sleep(2)
+            ready(want)
+            resumed = api()
+            if resumed["pid"] != pid or resumed["interfaces"].get(target) != want:
+                raise RuntimeError("Core or network changed across screen wake")
+            print("Screen off/on via", want, "PID", pid, flush=True)
         source = adb("shell", "ip", "-o", "-4", "addr", "show", "dev", want).split(" inet ")[1].split("/")[0]
         token = secrets.token_hex(400)
-        if adb("shell", f"printf {token} | toybox nc -4 -u -p {udp_port} -w 4 -q 2 127.0.0.1 63821") != token:
-            arrived = getattr(udp, "last_packet", None) == token.encode()
+        reply = send_udp(token, "127.0.0.1 63821", f"-p {udp_port} -w 4 -q 2")
+        arrived = getattr(udp, "last_packet", None) == token.encode()
+        if reply != token or not arrived:
             raise RuntimeError("UDP echo failed", want, "arrived at host", arrived,
                                "current interface", api()["interfaces"].get(target))
         with socket.create_connection(("127.0.0.1", local), timeout=6) as sock:

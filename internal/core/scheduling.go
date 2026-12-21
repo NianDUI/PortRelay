@@ -206,7 +206,7 @@ func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-changes:
-			m.refreshNetwork(ctx)
+			m.refreshNetwork(ctx, true)
 			lastNetwork = time.Now()
 		case <-wake:
 			if idle >= 3 {
@@ -231,7 +231,7 @@ func (m *manager) sampleLoop(ctx context.Context, wake <-chan struct{}) {
 			m.Unlock()
 		case now := <-tick.C:
 			if changes == nil && now.Sub(lastNetwork) >= 5*time.Second {
-				m.refreshNetwork(ctx)
+				m.refreshNetwork(ctx, false)
 				lastNetwork = now
 			}
 			half = !half

@@ -94,7 +94,7 @@
  <h3>本机远程管理</h3>
  <p>仅配置中心的管理设备可查看。共享内容包含网络类型、电量、运行时间、流量、节点地址、映射名称、当前连接和最近断开记录。摘要经主节点转发，停止上报后最多 100 秒失效。</p>
  <label>允许的操作<select id="remoteLevel"><option value="">关闭共享</option><option value="status">仅查看运行状态</option><option value="diagnostics">查看状态、发起诊断和测速</option></select></label>
- <p>测速会消耗流量。重启和更新请求需在本机确认。</p>
+ <p>Android 开启共享后，退到后台仅上报只读状态。测速会消耗流量。重启和更新请求需在本机确认。</p>
  <p id="remoteResult" role="status"></p>
  <div id="remotePending" hidden><b id="remoteQuestion"></b><div class="tools"><button id="remoteAccept">允许一次</button><button id="remoteReject">拒绝</button></div></div>
  </section>

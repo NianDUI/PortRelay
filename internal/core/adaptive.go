@@ -142,11 +142,17 @@ func scanDelay(rows []topologyRow, base time.Duration, idle bool) time.Duration 
 
 var networkEvents = func(context.Context) <-chan struct{} { return nil }
 
-func (m *manager) refreshNetwork(ctx context.Context) {
+func (m *manager) refreshNetwork(ctx context.Context, event bool) {
 	id := networkID()
 	m.Lock()
 	defer m.Unlock()
 	if ctx.Err() == nil && m.network != "" {
+		// Android republishes unchanged routes after screen wake. Resume
+		// sync without disturbing UDP associations or LAN connections.
+		if event && id == m.network {
+			m.agent.reconnect()
+			return
+		}
 		m.switchNetwork(id)
 	}
 }

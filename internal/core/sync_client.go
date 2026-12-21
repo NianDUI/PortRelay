@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	qrcode "github.com/skip2/go-qrcode"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -44,23 +45,26 @@ type syncView struct {
 	Replicas                                           []string
 }
 type syncAgent struct {
-	health     []peerView
-	remote     remoteControl
-	systemName string
-	updateMu   sync.Mutex
-	webMu      sync.Mutex
-	m          *manager
-	dir, file  string
-	op         sync.Mutex
-	local      localSync
-	cert       tls.Certificate
-	seq        int64
-	mu         sync.Mutex
-	view       syncView
-	cancel     context.CancelFunc
-	wake       chan struct{}
-	pause      bool
-	commands   int
+	health        []peerView
+	remote        remoteControl
+	systemName    string
+	updateMu      sync.Mutex
+	webMu         sync.Mutex
+	m             *manager
+	dir, file     string
+	op            sync.Mutex
+	local         localSync
+	cert          tls.Certificate
+	seq           int64
+	backgroundSeq int64 // protected by op, never advances the foreground config cursor
+	mu            sync.Mutex
+	view          syncView
+	cancel        context.CancelFunc
+	reading       bool
+	wake          chan struct{}
+	pause         bool
+	background    bool
+	commands      int
 }
 type invitation struct {
 	Node syncNode
@@ -82,6 +86,7 @@ func newSyncAgent(m *manager) *syncAgent {
 			a.local = localSync{}
 		}
 	}
+	a.background = androidVisibilityPipe()
 	a.remote.level = a.local.RemoteLevel
 	a.view.Name = a.local.Name
 	if a.view.Name == "" {
@@ -123,6 +128,27 @@ func (a *syncAgent) signal() {
 	default:
 	}
 }
+
+// reconnect interrupts only background reads. A configuration push or
+// interactive command must receive its original result even during handover.
+func (a *syncAgent) reconnect() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pause || a.commands > 0 || !a.view.Enabled || (a.background && a.remote.level == "") {
+		return
+	}
+	if a.reading && a.cancel != nil {
+		a.cancel()
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (a *syncAgent) identity(generate bool) error {
 	base := filepath.Join(a.dir, "keys")
 	if generate {
@@ -520,6 +546,7 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	}
 	return nil, nil
 }
+
 func (a *syncAgent) step(ctx context.Context) time.Duration {
 	a.op.Lock()
 	defer a.op.Unlock()
@@ -532,8 +559,44 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 			return time.Minute
 		}
 	}
-	current := a.current()
+	// Mark the round interruptible before taking the visibility snapshot.
+	// A transition during request preparation must not start a stale watch.
+	a.mu.Lock()
+	a.reading = true
+	background := a.background
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.reading = false
+		a.mu.Unlock()
+	}()
 	view := a.status()
+	if background {
+		// Use the existing authenticated long poll for opted-in status only.
+		// Don't apply, publish or acknowledge config changes while hidden.
+		if view.Owner || view.RemoteLevel == "" || a.local.Pending {
+			return time.Hour
+		}
+		if a.backgroundSeq == 0 {
+			a.backgroundSeq = a.seq
+		}
+		q := syncReq{Op: "watch", Sequence: a.backgroundSeq, deviceReport: deviceReport{LastSync: view.Last},
+			Snapshot: a.m.remoteSnapshot("status", view.RemoteResult)}
+		res, err := exchange(ctx, a.local.Nodes[0], a.cert, q)
+		if ctx.Err() != nil {
+			return 0
+		}
+		if err != nil || res.Sequence <= 0 {
+			if res.Error != "" {
+				a.m.setLANPolicy(nil)
+			}
+			return 30 * time.Second
+		}
+		a.backgroundSeq = res.Sequence
+		return 0
+	}
+	a.backgroundSeq = 0
+	current := a.current()
 	q := syncReq{Op: "pull"}
 	if !a.local.Pending && a.seq != 0 {
 		if configDigest(current) != a.local.Digest && !view.Conflict {
@@ -549,6 +612,15 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 		q.Snapshot = a.m.remoteSnapshot(view.RemoteLevel, view.RemoteResult)
 	}
 	q.LastSync = view.Last
+	if q.Op == "push" {
+		a.mu.Lock()
+		a.reading = false
+		hidden := a.background
+		a.mu.Unlock()
+		if hidden || ctx.Err() != nil {
+			return 0
+		}
+	}
 	res, err := exchange(ctx, a.local.Nodes[0], a.cert, q)
 	if ctx.Err() != nil {
 		return 0
@@ -619,7 +691,47 @@ func (a *syncAgent) message(e error) {
 	a.view.Message = e.Error()
 	a.view.Offline = true
 }
+func androidVisibilityPipe() bool {
+	return runtime.GOOS == "android" && os.Getenv("PORTRELAY_VISIBILITY_PIPE") == "1" && !worker
+}
+
+// Only the foreground service owns this input. EOF or a malformed signal
+// leaves the client in read-only mode. Web requests cannot raise this privilege.
+func (a *syncAgent) visibilityLoop(in io.Reader) {
+	defer a.setBackground(true)
+	var b [1]byte
+	for {
+		if _, err := io.ReadFull(in, b[:]); err != nil || b[0] > 1 {
+			return
+		}
+		a.setBackground(b[0] == 0)
+	}
+}
+
+func (a *syncAgent) setBackground(hidden bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.background == hidden {
+		return
+	}
+	a.background = hidden
+	if hidden && a.remote.pending != nil {
+		a.remote.pending = nil
+		a.remote.result = "已离开前台，请求已取消"
+	}
+	if a.reading && a.cancel != nil {
+		a.cancel()
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (a *syncAgent) run(parent context.Context) {
+	if androidVisibilityPipe() {
+		go a.visibilityLoop(os.Stdin)
+	}
 	for parent.Err() == nil {
 		ctx, cancel := context.WithCancel(parent)
 		a.mu.Lock()

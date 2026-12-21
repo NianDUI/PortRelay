@@ -20,7 +20,19 @@ final class NetworkMonitor implements Closeable {
     private String lastPower;
     private long lastPowerAt;
     private final BroadcastReceiver battery = new BroadcastReceiver() {
-        public void onReceive(Context ctx,Intent intent) { writePower(intent); }
+        public void onReceive(Context ctx,Intent intent) {
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                // Reuse the network event channel after sleep. No periodic alarm
+                // or wake lock. Keep the snapshot content stable on the same Wi-Fi.
+                synchronized (NetworkMonitor.this) {
+                    lastSnapshot = null;
+                }
+                handler.removeCallbacks(refresh);
+                handler.postDelayed(refresh, 450);
+                return;
+            }
+            writePower(intent);
+        }
     };
     private final HandlerThread thread = new HandlerThread("PortRelayNetworks");
     private final Handler handler;
@@ -52,6 +64,7 @@ final class NetworkMonitor implements Closeable {
         handler = new Handler(thread.getLooper());
         try {
             IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
             if(android.os.Build.VERSION.SDK_INT>=33)context.registerReceiver(battery,filter,null,handler,Context.RECEIVER_NOT_EXPORTED);
             else context.registerReceiver(battery,filter,null,handler);
             batteryRegistered=true;

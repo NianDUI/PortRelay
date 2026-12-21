@@ -268,7 +268,7 @@ func (a *syncAgent) remoteResponse(req *remoteRequest) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.remote.expire(now)
-	if a.remote.level != "diagnostics" || a.pause || a.remote.pending != nil || now-a.remote.lastAction < 30 || a.remote.seen[req.Nonce] > now {
+	if a.remote.level != "diagnostics" || a.pause || a.background || a.remote.pending != nil || now-a.remote.lastAction < 30 || a.remote.seen[req.Nonce] > now {
 		return
 	}
 	if _, err := hex.DecodeString(req.Nonce); err != nil {
@@ -312,7 +312,7 @@ func (a *syncAgent) remoteResponse(req *remoteRequest) {
 func (a *syncAgent) remoteConfirm(ctx context.Context, x syncAction) (map[string]string, error) {
 	a.mu.Lock()
 	p := a.remote.pending
-	if a.pause || p == nil || p.Nonce != x.Code || p.Until <= time.Now().Unix() || a.remote.level != "diagnostics" {
+	if a.pause || a.background || p == nil || p.Nonce != x.Code || p.Until <= time.Now().Unix() || a.remote.level != "diagnostics" {
 		a.mu.Unlock()
 		return nil, errors.New("请求已过期或权限已撤回")
 	}
