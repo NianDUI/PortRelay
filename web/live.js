@@ -420,10 +420,11 @@ const meshNodes=p=>p?[p.host,...(p.via?p.via.split(' → '):[])]:[]
 const meshID=(host,via)=>host+'|'+via
 function meshTraffic(s,key){
  const byPath=new Map(),direct=new Map()
- let count=0
+ let count=0,change=null
  for(const f of s.mesh?.flows||[]){
   if(f.listen!==key||!f.connected||f.end)continue
   count++
+  if(f.change?.at>(change?.at||0))change=f.change
   function record(v,reason){
    if(reason){
     v.reasons??=[]
@@ -454,7 +455,7 @@ function meshTraffic(s,key){
    v.count++;v.up+=f.upRate||0;v.down+=f.downRate||0;record(v,f.line==='备用直连'?'主直连未采用':f.rule==='only'?'仅直连':'直连优先');direct.set(f.line,v)
   }
  }
- return {count,byPath,direct}
+ return {count,byPath,direct,change}
 }
 const meshRates=v=>'↓ '+size(v.down||0)+'/s　↑ '+size(v.up||0)+'/s'
 function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
@@ -815,7 +816,7 @@ function drawMesh(s){
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
  pathTrends(s,key,traffic,s.sampleAt??Date.now())
- const signature=JSON.stringify([pathHistory.last,s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ const signature=JSON.stringify([pathHistory.last,traffic.change,s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
  const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
  const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
@@ -840,6 +841,7 @@ function drawMesh(s){
  if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
   live.push('<div><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span>'+share(label,v,r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</div>')
  }
+ const change=traffic.change&&['all','live'].includes(meshFilter)?'<div class="laneChange">本映射最近调度 · '+esc(new Date(traffic.change.at).toLocaleTimeString())+' · '+esc(traffic.change.reason)+'</div>':''
  const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':''
  const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>meshNodes(p).includes(h)))
  const direct=['all','live'].includes(meshFilter)?traffic.direct:new Map()
@@ -853,7 +855,7 @@ function drawMesh(s){
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
   return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',pathBandwidth(p,'—'))+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
- patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+diagram+trends+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
+ patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+change+diagram+trends+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
  '<p class="netHint">占比按本映射全部活跃路径的上下行合计速率计算，每 2 秒更新。聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
@@ -1480,6 +1482,8 @@ async function lanSettings(save){
   for(const p of c.Peers||[])lanRow(true,p)
   for(const p of c.Ports||[])lanRow(false,p)
   $('lanEditor').hidden=false
+  if(c.Managed&&x.canCheckRoutes&&!x.systemActive&&!suspended())$('lanRouteCheck').click()
+  discoverIfVisible()
  }catch(e){$('lanStatus').textContent=e.message}finally{$('lanOpen').disabled=$('lanSave').disabled=false}
 }
 for(const action of ['lanAllocate','lanRelease'])$(action).onclick=async()=>{
@@ -1562,11 +1566,26 @@ $('copySegments').onclick=async()=>{
 }
 
 let nextDiscovery=0
+try{$('lanAutoDiscover').checked=localStorage.getItem('lan.autoDiscover')==='1'}catch{}
+function lanCardState(c){
+ if(c.IP===$('lanIP').value.trim())return '与本机地址冲突'
+ for(const row of $('lanPeers').children){
+  const sameIP=row.querySelector('[data-lan="IP"]').value.trim()===c.IP
+  const sameKey=row.querySelector('[data-lan="PublicKey"]').value.trim()===c.PublicKey
+  if(sameIP&&sameKey)return '已添加'
+  if(sameIP)return '地址冲突，请核对公钥'
+  if(sameKey)return '公钥已存在，请核对地址'
+ }
+ return ''
+}
 function discoverIfVisible(){
  if(suspended()||view!=='utilities'||$('lanEditor').hidden||!$('lanAutoDiscover').checked||$('lanDiscover').disabled||Date.now()<nextDiscovery)return
  $('lanDiscover').click()
 }
-$('lanAutoDiscover').onchange=()=>{nextDiscovery=0;discoverIfVisible()}
+$('lanAutoDiscover').onchange=()=>{
+ try{localStorage.setItem('lan.autoDiscover',$('lanAutoDiscover').checked?'1':'0')}catch{}
+ nextDiscovery=0;discoverIfVisible()
+}
 for(const action of ['lanPublish','lanDiscover','lanWithdraw'])$(action).onclick=async()=>{
  nextDiscovery=Date.now()+30000
  const msg=$('lanMessage'),list=$('lanCards')
@@ -1581,10 +1600,12 @@ for(const action of ['lanPublish','lanDiscover','lanWithdraw'])$(action).onclick
    const row=document.createElement('div'),add=document.createElement('button')
    row.style.overflowWrap='anywhere'
    row.textContent=c.Name+' · '+c.IP+' · UDP '+c.Listen+' · '+c.PublicKey+' '
-   add.textContent='填入可信设备'
+   const conflict=lanCardState(c)
+   add.textContent=conflict||'填入可信设备'
+   add.disabled=!!conflict
    add.onclick=()=>{
     if(Date.now()>=c.Until*1000){msg.textContent='名片已过期，请刷新';return}
-    if(c.IP===$('lanIP').value.trim()||[...$('lanPeers').querySelectorAll('input')].some(el=>el.value===c.IP||el.value===c.PublicKey)){msg.textContent='虚拟 IP 冲突或设备已添加';return}
+    const problem=lanCardState(c);if(problem){msg.textContent=problem;return}
     lanRow(true,c);add.disabled=true;msg.textContent='请核对公钥，按需填写可达地址并保存。'
    }
    row.append(add);list.append(row)

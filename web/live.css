@@ -503,3 +503,4 @@ body:not([data-view=all]) #relayPower{display:none}
 @media(max-width:680px){
  .releaseNodes .versionRow{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
 }
+.laneChange{color:var(--secondary);font-size:12px;overflow-wrap:anywhere;margin:8px 0}

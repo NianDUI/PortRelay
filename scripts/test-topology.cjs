@@ -150,7 +150,7 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   await p.evaluate(()=>{state.mesh.flows=[{listen:$('meshRoute').value,connected:1,line:'直连'}];meshFilter='all';meshReadout=null;drawMesh(state)})
   assert.deepEqual(await shares.allTextContents(),['空闲'])
   await p.evaluate(()=>{
-   state.mesh.flows=[{listen:$('meshRoute').value,connected:1,line:'中转 192.0.2.2:3456',sideHost:'192.0.2.3',sideActive:true,sideRate:700,downRate:900,upRate:100}]
+   state.mesh.flows=[{listen:$('meshRoute').value,connected:1,line:'中转 192.0.2.2:3456',change:{at:123456,reason:'大流量扩容 <test>'},sideHost:'192.0.2.3',sideActive:true,sideRate:700,downRate:900,upRate:100}]
    meshReadout=null;drawMesh(state)
   })
   assert.deepEqual((await shares.allTextContents()).sort(),['30.0%','70.0%'])
@@ -160,6 +160,7 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
    for(let i=0;i<34;i++){drawMesh(state);state.sampleAt+=2000}
   })
   assert(await p.locator('.pathTrend svg').isVisible())
+  assert((await p.locator('.laneChange').innerText()).includes('大流量扩容 <test>'))
   assert(await p.evaluate(()=>{
    const a=pathHistory.paths.get(meshID('192.0.2.2',''))
    return a.length===31 && Math.abs(a.at(-1).down-200*8e-6)<1e-9 && document.documentElement.scrollWidth<=innerWidth

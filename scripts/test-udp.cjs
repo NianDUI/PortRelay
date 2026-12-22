@@ -113,6 +113,13 @@ async function main(){
   else assert(probe[1].includes('本机端口'))
   await p.check('#lanAutoDiscover')
   await p.waitForFunction(()=>$('lanMessage').textContent.includes('发现 0 台设备'))
+  assert.deepEqual(await p.evaluate(()=>{
+   const c={IP:'10.91.1.5',PublicKey:'example'}
+   lanRow(true,c)
+   const result=[localStorage.getItem('lan.autoDiscover'),lanCardState(c),lanCardState({...c,IP:'10.91.1.6'}),lanCardState({...c,PublicKey:'changed'})]
+   $('lanPeers').lastElementChild.remove()
+   return result
+  }),['1','已添加','公钥已存在，请核对地址','地址冲突，请核对公钥'])
   await p.uncheck('#lanAutoDiscover')
   // Exercise native-shell visibility only. Never launch a system helper.
   assert.deepEqual(await p.evaluate(()=>{

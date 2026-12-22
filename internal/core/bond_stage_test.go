@@ -167,6 +167,19 @@ func TestBetterLane(t *testing.T) {
 	if _, newp := r.betterLane(active, peers, map[*pool]time.Time{c: now.Add(time.Minute)}, now); newp != nil {
 		t.Fatal("cooldown")
 	}
+	d := makePool("d", 7.7)
+	d.meter.latencyValid = true
+	d.meter.latency = 22
+	d.meter.qualityAt = now.Unix()
+	for _, list := range [][]*pool{{c, d}, {d, c}} {
+		if _, got := r.betterLane(active, list, nil, now); got != d {
+			t.Fatal("latency tie-break lost")
+		}
+	}
+	d.Mbps = 7
+	if _, got := r.betterLane(active, []*pool{d, c}, nil, now); got != c {
+		t.Fatal("latency overrode bandwidth")
+	}
 	r.Policy.LargeNode = "a"
 	if _, newp := r.betterLane(active, peers, nil, now); newp != nil {
 		t.Fatal("pin displaced")

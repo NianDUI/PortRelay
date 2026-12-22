@@ -173,6 +173,23 @@ func supervise(path string) error {
 	return superviseContext(ctx, path, nil)
 }
 
+func (r *coreRecord) adoptBuiltin() bool {
+	changed := false
+	if release.BuiltInCovers(r.Previous) {
+		r.Previous = nil
+		changed = true
+	}
+	// Older supervisors also persisted the failure text on a normal upgrade.
+	// Retire that status only after a newer bundled build supersedes it.
+	legacy := len(r.Active) == 0 && r.Max > 0 && r.Max < release.CoreBuild && r.Status == "启动失败，已恢复内置核心"
+	if legacy || release.BuiltInCovers(r.Active) {
+		r.Active = nil
+		r.Status = "已使用新版应用内置核心"
+		changed = true
+	}
+	return changed
+}
+
 func superviseContext(ctx context.Context, path string, ready chan<- struct{}) error {
 	updates := coreSignals()
 	dir := coreDir(path)
@@ -204,6 +221,7 @@ func superviseContext(ctx context.Context, path string, ready chan<- struct{}) e
 		active = p
 		return nil
 	}
+	adopted := state.adoptBuiltin()
 	if e := start(state.Active); e != nil {
 		if len(state.Active) == 0 {
 			return e
@@ -215,7 +233,10 @@ func superviseContext(ctx context.Context, path string, ready chan<- struct{}) e
 		if e = start(nil); e != nil {
 			return e
 		}
-		if e = save(file, state); e != nil {
+		adopted = true
+	}
+	if adopted {
+		if e := save(file, state); e != nil {
 			return e
 		}
 	}

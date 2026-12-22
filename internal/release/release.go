@@ -11,11 +11,11 @@ import (
 	"runtime"
 )
 
-const Version = "1.2.14"
-const Build = 38
+const Version = "1.2.15"
+const Build = 39
 const CoreAPI = 1
-const CoreBuild = 38
-const CoreVersion = "1.2.14"
+const CoreBuild = 39
+const CoreVersion = "1.2.15"
 
 var CoreFiles = map[string]string{"darwin-arm64": "core-darwin-arm64", "windows-amd64": "core-windows-amd64.exe", "linux-amd64": "portrelay-linux-amd64", "linux-arm64": "portrelay-linux-arm64"}
 
@@ -49,6 +49,21 @@ type Envelope struct{ Payload, Signature []byte }
 var ErrOlderBuild = fmt.Errorf("本机版本高于发布版本")
 
 func Verify(raw []byte) (Manifest, error) {
+	m, err := verifiedManifest(raw)
+	if err == nil && m.Build < Build {
+		return Manifest{}, ErrOlderBuild
+	}
+	return m, err
+}
+
+// BuiltInCovers only classifies saved state. It never authorizes an install.
+func BuiltInCovers(raw []byte) bool {
+	m, err := verifiedManifest(raw)
+	_, ok := m.Cores[Platform]
+	return err == nil && ok && m.CoreBuild > 0 && m.CoreBuild <= CoreBuild
+}
+
+func verifiedManifest(raw []byte) (Manifest, error) {
 	var e Envelope
 	var m Manifest
 	if json.Unmarshal(raw, &e) != nil || len(Public) != 32 || !ed25519.Verify(Public, e.Payload, e.Signature) || json.Unmarshal(e.Payload, &m) != nil || m.Build < 1 || m.Version == "" || len(m.Files) == 0 {
@@ -63,9 +78,6 @@ func Verify(raw []byte) (Manifest, error) {
 		if CoreFiles[k] == "" || a.Size <= 0 || a.Size > 128<<20 || len(a.Hash) != 64 {
 			return Manifest{}, fmt.Errorf("核心信息无效")
 		}
-	}
-	if m.Build < Build {
-		return Manifest{}, ErrOlderBuild
 	}
 	return m, nil
 }

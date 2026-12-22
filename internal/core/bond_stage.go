@@ -204,6 +204,7 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			}
 		}
 		if !bulk && len(active) > 1 {
+			s.f.laneChanged("大流量结束，保留 " + keep.Host)
 			for p, l := range active {
 				if p != keep {
 					delete(active, p)
@@ -300,6 +301,7 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			until = time.Now().Add(quietPeriod)
 		case res := <-ended:
 			if active[res.p] == res.l {
+				s.f.laneChanged(res.p.Host + " 链路断开，重新选路")
 				retry[res.p] = time.Now().Add(time.Second)
 				delete(active, res.p)
 				if len(active) == 0 {
@@ -340,14 +342,22 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 				return
 			case s.joins <- l:
 			}
+			reason := "大流量扩容，加入 " + p.Host
+			if len(active) == 0 {
+				reason = "恢复连接，使用 " + p.Host
+			} else if !bulk {
+				reason = "恢复稳定入口 " + p.Host
+			}
 			active[p] = l
 			monitor(p, l)
 			if replace != nil && bulk && active[replace] != nil && len(active) > limit {
+				reason = "可用带宽评分更高，" + replace.Host + " → " + p.Host
 				old := active[replace]
 				delete(active, replace)
 				retry[replace] = time.Now().Add(30 * time.Second)
 				go old.Close()
 			}
+			s.f.laneChanged(reason)
 			if p.BulkRole != roleBackup {
 				for q, old := range active {
 					if q.BulkRole == roleBackup {
@@ -377,6 +387,11 @@ func (r *routeState) betterLane(active map[*pool]*bondLane, peers []*pool, retry
 	}
 	var old, newcomer *pool
 	var low, high float64
+	type option struct {
+		p         *pool
+		score, ms float64
+	}
+	var options []option
 	for p := range active {
 		if p.Host == r.Policy.LargeNode {
 			continue
@@ -399,8 +414,20 @@ func (r *routeState) betterLane(active map[*pool]*bondLane, peers []*pool, retry
 			continue
 		}
 		score := u.available() * r.stats.bondFactor(p.Host, now.Unix())
-		if score > high && score > low*1.3 {
-			high, newcomer = score, p
+		if score > low*1.3 {
+			high = max(high, score)
+			options = append(options, option{p, score, u.latencyMS})
+		}
+	}
+	// Keep bandwidth primary. Anchor the tie range to the best score so
+	// multiple near-ties cannot gradually displace a much faster candidate.
+	var best option
+	for _, o := range options {
+		if o.score < high*.95 {
+			continue
+		}
+		if newcomer == nil || o.ms < best.ms || o.ms == best.ms && o.score > best.score {
+			newcomer, best = o.p, o
 		}
 	}
 	if newcomer == nil {
