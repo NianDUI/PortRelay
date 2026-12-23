@@ -1,5 +1,10 @@
 // Keep live DOM nodes, focus and disclosure state across periodic updates.
 const pagePositions=new Map()
+// Reassigning even identical textContent destroys the browser's selection.
+function setTextIfChanged(node,value){
+ const text=String(value??'')
+ if(node.textContent!==text)node.textContent=text
+}
 function patchHTML(root,html){
  const draft=root.cloneNode(false)
  draft.innerHTML=html
@@ -11,6 +16,8 @@ function patchHTML(root,html){
    if(node.nodeValue!==next.nodeValue)node.nodeValue=next.nodeValue
    return
   }
+  // Particle transforms and opacity belong to the animation loop.
+  if(node.matches('.dot-up,.dot-down')&&node.getAttribute('class')===next.getAttribute('class'))return
   if(node.isEqualNode(next))return
   for(const attr of [...node.attributes]){
    if(!next.hasAttribute(attr.name))node.removeAttribute(attr.name)
@@ -30,11 +37,12 @@ function patchHTML(root,html){
  }
  const opened=new Set([...root.querySelectorAll('.results[open]')].map(d=>d.dataset.host))
  for(const d of draft.querySelectorAll('.results'))d.open=opened.has(d.dataset.host)
+ if(root.querySelector('.directQuality details[open]'))draft.querySelector('.directQuality details')?.setAttribute('open','')
  reconcile(root,draft)
 }
 function keepPosition(render){
  const y=window.scrollY,x=window.scrollX
- const anchor=y>0?[...document.querySelectorAll('.mapping,#nodeRows tr,#cards article,#groupRates .row,#utilities section')].find(el=>{
+ const anchor=y>0?[...document.querySelectorAll('.mapping,#nodeRows tr,#cards article,#groupRates .row,#utilities section,.netGraph,.directPaths,.pathTrend,.directQuality,.netRow[data-net-id]')].find(el=>{
   const rect=el.getBoundingClientRect()
   return rect.height && rect.bottom>0 && rect.top<innerHeight
  }):null
@@ -109,7 +117,7 @@ function drawFlows(force=false){
  const html='<table><thead><tr>'+title+'<th></th></tr></thead><tbody>'+(rowsHTML||'<tr><td colspan="7" class="emptyFlow">暂无符合条件的连接</td></tr>')+'</tbody></table>'
  if(box._lastHTML!==html){
  const top=box.scrollTop,left=box.scrollLeft
- box.innerHTML=html
+ patchHTML(box,html)
  box._lastHTML=html
  if(box.scrollTop!==top)box.scrollTop=top
  if(box.scrollLeft!==left)box.scrollLeft=left
@@ -278,6 +286,17 @@ function updateTools(s){
 }
 $('toolProbe').onclick=()=>$('probe').click()
 $('toolSpeed').onclick=()=>measure('')
+// Reload the WebView only. Keep navigation state, never form contents.
+let resumePage=history.state?.portRelayPage
+if(resumePage)history.replaceState(null,'')
+$('refreshPage').onclick=()=>{
+ if(busy||syncWorking||meshBusy){$('toast').textContent='操作进行中，请稍后刷新';return}
+ if((dirty||!$('lanEditor').hidden||!$('inviteBox').hidden||$('pairToken').value)&&!confirm('刷新会关闭编辑区，未保存的内容将丢失。继续吗？'))return
+ const snapshot={view,x:scrollX,y:scrollY,narrow:document.body.classList.contains('narrow')}
+ if(view==='topology')Object.assign(snapshot,{key:$('meshRoute').value,sort:$('meshSort').value,filter:meshFilter,pick:meshPick})
+ history.replaceState({portRelayPage:snapshot},'','#'+view)
+ location.reload()
+}
 $('toolRestart').onclick=()=>$('restart').click()
 $('toolDisconnect').onclick=()=>$('disconnect').click()
 $('export').onclick=()=>{
@@ -349,7 +368,12 @@ function receiveState(s){
  if(s.sampleAt)previousFrame=s
  state=s;renderPower(s)
  $('live').textContent=s.forwarding===false?'转发已关闭':'核心运行中';$('live').className=s.forwarding===false?'off':''
+ if(resumePage?.narrow)document.body.classList.add('narrow')
  keepPosition(()=>dashboard(s))
+ if(resumePage&&(view!=='topology'||s.mesh)){
+  if(resumePage.view===view)window.scrollTo(resumePage.x,resumePage.y)
+  resumePage=null
+ }
 }
 let remoteTarget='',remoteTimer,remoteController,remoteNonce='',permissionBusy=false
 let fallbackTimer=null,pageAway=false
@@ -386,8 +410,11 @@ function subscribe(){
   streamReady=true
   if(s.connections){
    const f=s.connections
-   if(wantMesh)s.mesh.flows=f.active
-   else closed=f.reset?f.closed:closed.concat(f.closed).slice(-2000)
+   if(f.reset||f.closed.length)closed=f.reset?f.closed:closed.concat(f.closed).slice(-2000)
+   if(wantMesh){
+    s.mesh.flows=f.active
+    s.mesh.recent=closed
+   }
    delete s.connections
    if(!paused&&view==='flows'){
     flowRead++
@@ -561,7 +588,7 @@ function animateMesh(){
   }
  }
  meshDots=dots
- cancelAnimationFrame(meshFrame)
+ if(meshFrame)return
  meshClock=0
  if(!meshLast)meshLast=now
  meshTick(now)
@@ -622,11 +649,11 @@ function meshDestination(r){
  const address=r.direct||r.alternate
  return address?address.replace(/:[0-9]+$/,'').replace(/^\[|\]$/g,''):r.serverRoute||r.name
 }
-function meshMap(hosts,rows,pick,r,s,direct){
+function meshMap(hosts,rows,pick,r,s,direct,chosenDirect){
  const mobile=$('meshPaths').clientWidth<625
  const w=mobile?344:790,step=mobile?76:84,half=mobile?78:106
- const h=Math.max(mobile?244:270,hosts.length*step+24)+(direct.size?62:0)
- const mid=(h-(direct.size?62:0))/2,cx=w/2,left=cx-half,right=cx+half
+ const base=Math.max(mobile?244:270,hosts.length*step+24)
+ const h=base+direct.length*44,mid=base/2,cx=w/2,left=cx-half,right=cx+half
  const start=mobile?30:64,end=w-start,port=mobile?19:25
  const ys=new Map(hosts.map((host,i)=>[host,mid+(i-(hosts.length-1)/2)*step]))
  const links=[],selected=[],pins=[],tracks=[]
@@ -698,16 +725,21 @@ function meshMap(hosts,rows,pick,r,s,direct){
   if(via)wire(via,[p],p===pick,p.bad,!p.ok)
   if(p.count||meshDots.has(r.listen+'|'+p.id+'up')||meshDots.has(r.listen+'|'+p.id+'down'))track(p.id,leg(p.host,false)+via+leg(nodes.at(-1),true),p)
  }
- if(direct.size){
-  const path='M'+(start-port)+' '+mid+' Q5 '+(h-25)+' '+(cx-10)+' '+(h-25)+' H'+(cx+10)+' Q'+(w-5)+' '+(h-25)+' '+(end+port)+' '+mid
-  wire(path,[...direct.values()],false)
-  for(const [label,v] of direct)track(label,path,v)
- }
+ // Each direct route has its own wide hit area, even without live traffic.
+ direct.forEach((d,i)=>{
+  const y=base+22+i*44,chosen=d===chosenDirect
+  const side=mobile?6:12,inset=side+(direct.length-1-i)*(mobile?13:29)
+  const path='M'+(start-port)+' '+mid+' Q'+inset+' '+y+' '+(cx-48)+' '+y+' H'+(cx+48)+' Q'+(w-inset)+' '+y+' '+(end+port)+' '+mid
+  wire(path,[d.live||{count:d.count}],chosen,d.bad,!d.count&&!d.last?.at)
+  if(d.live)track(d.label,path,d.live)
+  pins.push('<g class="mapPin relayCardDirect'+(chosen?' chosen':'')+'" data-direct="'+d.label+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="预览'+d.label+'">'+
+   '<path class="directHit" d="'+path+'"/><rect x="'+(cx-39)+'" y="'+(y-14)+'" width="78" height="28" rx="14"/><text x="'+cx+'" y="'+(y+4)+'">'+d.label+'</text></g>')
+ })
  endpoint(start,'devices','本机',r.listen.split(':').at(-1),'origin')
  endpoint(end,'groups','目标',meshDestination(r),'destination')
  const layout=esc(JSON.stringify([hosts,w,h]))
- return '<div class="netGraph"><svg class="routePlot" data-layout="'+layout+'" viewBox="0 0 '+w+' '+h+'" role="group" aria-label="中转拓扑，点选节点预览路径">'+links.join('')+selected.join('')+tracks.join('')+pins.join('')+'</svg></div>'+
- '<div class="netLegend"><span>选中</span><span>使用中</span><span>异常</span><span class="flowUp">上传</span><span class="flowDown">下载</span>'+(pick?'<button data-cycle="-1" aria-label="上一条路径">‹</button><button data-cycle="1" aria-label="下一条路径">›</button>':'')+'</div>'
+ return '<div class="netGraph"><svg class="routePlot" data-layout="'+layout+'" viewBox="0 0 '+w+' '+h+'" role="group" aria-label="中转拓扑，点选节点预览路径">'+'<g>'+links.join('')+'</g><g>'+selected.join('')+'</g><g>'+tracks.join('')+'</g><g>'+pins.join('')+'</g>'+'</svg></div>'+
+ '<div class="netLegend"><span>选中</span><span>使用中</span><span>异常</span><span class="flowUp">上传</span><span class="flowDown">下载</span>'+(pick||chosenDirect?'<button data-cycle="-1" aria-label="上一条路径">‹</button><button data-cycle="1" aria-label="下一条路径">›</button>':'')+'</div>'
 }
 function meshObservations(p){
  const q=p.quality,x=p.x
@@ -729,9 +761,22 @@ function pathBandwidth(p,empty){
  if(p.x.speedIncomplete)return p.speed?'上次 '+mb(p.speed):'测速未完成'
  return p.speed?mb(p.speed):empty
 }
+const meshHop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
+function directDetail(p,r){
+ const last=p.last
+ const result=last?.at?(last.error?'失败':last.ms===0?'<1 ms':meshMS(last.ms)):'暂无记录'
+ const protocol=(p.live?.protocols||[]).join('、')||({udp:'UDP',both:'TCP / UDP'}[r.protocol]||'TCP')
+ const tcp=r.protocol!=='udp'
+ return '<div class="netDetails">'+meshHop('本机',r.listen,protocol)+
+  meshHop('目标 · '+p.label,p.address||'—',tcp?'最近 TCP 建连 '+result:'UDP 会话')+'</div>'+
+  '<div class="netFoot">'+chip(p.status,p.count?'blue':'')+
+  (last?.at?chip(last.error?'TCP 建连失败':'TCP 建连成功',last.error?'bad':'good')+'<span>业务建连 · '+esc(last.at)+'</span>':'')+
+  (p.live?'<span>'+esc(meshRates(p.live))+'</span>':'')+'</div>'+
+  (last?.error?'<p class="netProblem">'+esc(last.error)+'</p>':'<p hidden></p>')
+}
 function meshDetail(p,s,r){
  const x=p.x,check=s.checks?.[p.host],dst=r.direct||r.alternate||r.serverRoute||r.name
- const hop=(name,addr,detail)=>'<div><small>'+name+'</small><b>'+esc(addr)+'</b><span>'+esc(detail)+'</span></div>'
+ const hop=meshHop
  if(p.external){
   const e=p.external,latency=check?.at&&!check.error?(check.ms===0?'<1 ms':meshMS(check.ms)):''
   const tcp=['TCP 握手',check?.at,latency||p.status].filter(Boolean).join(' · ')
@@ -794,13 +839,38 @@ function pathTrend(id,title){
  if(!a?.length)return ''
  return '<div class="pathTrend"><b>'+esc(title)+'</b><span>↑ 上传　↓ 下载</span>'+trafficTrend(a)+'</div>'
 }
+function directPaths(r,t,traffic){
+ return [['直连',r.direct],['备用直连',r.alternate]].flatMap(([label,address])=>{
+  const live=traffic.direct.get(label),count=live?.count||t.active?.[label]||0
+  if(!address&&!count)return []
+  const last=r.protocol!=='udp'&&t.attempts?.[label+' '+address]
+  const disabled=t.policy.direct==='relay'
+  const status=count?count+' 连接':disabled?'仅中转':t.retry>0?'冷却 '+t.retry+' 秒':'空闲'
+  const bad=!!last?.error&&!disabled
+  return [{label,address,count,live,status,last,bad}]
+ })
+}
+function directTable(paths,selected){
+ if(!paths.length)return ''
+ const labels=['路径','目标地址','最近 TCP 建连','实时速率','状态']
+ const rows=paths.map(({label,address,count,live,status,last,bad})=>{
+  const timing=last?.at?last.at+' · '+(last.error?'失败':last.ms===0?'<1 ms':meshMS(last.ms)):'暂无记录'
+  const fields=[label,address||'—',timing]
+  const rates=live?'<span>↓ '+esc(size(live.down||0))+'/s</span><span>↑ '+esc(size(live.up||0))+'/s</span>':'—'
+  return '<button class="netRow" data-net-id="'+esc(label)+'" aria-pressed="'+(selected?.label===label)+'">'+fields.map((v,i)=>'<span data-label="'+labels[i]+'">'+esc(v)+(i===2&&last?.error?'<small>'+esc(last.error)+'</small>':'')+'</span>').join('')+'<span class="directRates" data-label="实时速率">'+rates+'</span>'+chip(status,count?'blue':bad?'bad':'')+'</button>'
+ }).join('')
+ return '<section class="netTable directPaths"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+rows+'</section>'
+}
 function drawMesh(s){
  drawPeerHealth(s.mesh?.peerHealth)
- const select=$('meshRoute'),old=select.value
+ const select=$('meshRoute'),old=resumePage?.key||select.value
  patchHTML(select,s.config.routes.map(r=>'<option value="'+esc(r.listen)+'">'+esc(r.name)+'</option>').join(''))
  if([...select.options].some(o=>o.value===old))select.value=old
  const key=select.value,t=s.rows[key],r=s.config.routes.find(r=>r.listen===key)
  if(meshKey!==key){meshKey=key;meshPick='';meshFilter='all';meshNote='';meshErrors={};meshCache=''}
+ if(resumePage?.key===key&&s.mesh){
+  meshFilter=resumePage.filter;meshPick=resumePage.pick;$('meshSort').value=resumePage.sort
+ }
  const hosts=[...new Set((s.config.relays||[]).map(n=>n.host).filter(h=>Object.hasOwn(s.mesh?.capabilities||{},h)))]
  const traffic=meshTraffic(s,key)
  const managed=hosts.length
@@ -813,23 +883,29 @@ function drawMesh(s){
  const empty= !r?'暂无端口映射':r.disabled?'此映射已停用':!s.mesh?'正在获取拓扑…':''
  if(empty){$('segmentPanel').hidden=true;stopMesh();meshCache='';patchHTML($('meshPaths'),'<section class="netEmpty">'+empty+'</section>');return}
  const rows=meshRows(s,key,hosts,t.active,Date.now()/1000,traffic)
+ const directRows=directPaths(r,t,traffic)
  const sort=$('meshSort').value
  const readout=updateMeshReadout(key,s.sampleAt??Date.now(),t,traffic)
  pathTrends(s,key,traffic,s.sampleAt??Date.now())
- const signature=JSON.stringify([pathHistory.last,traffic.change,s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
+ const directHistory=directSamples(s.mesh,key,directRows)
+ const signature=JSON.stringify([directHistory,directRows,pathHistory.last,traffic.change,s.mesh.links?.at,s.mesh.linksFresh,readout,$('meshPaths').clientWidth<625,key,r,rows,t.upRate,t.downRate,traffic.count,[...traffic.direct],s.mesh.interval,s.mesh.probing,s.mesh.capabilities,s.mesh.diagnostics,s.mesh.history,t.candidates,t.spill,t.preference,t.selectionReason,t.large,t.retry,t.preferredHost,t.policy,s.checks,s.interfaces,meshPick,meshFilter,sort])
  if(meshCache===signature)return
- const filters={all:'全部',live:'使用中',single:'单跳',dual:'多跳',error:'异常'}
- const matches=(p,f)=>f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期')
+ const filters={all:'全部',live:'使用中',direct:'直连',single:'单跳',dual:'多跳',error:'异常'}
+ const matches=(p,f)=>f!=='direct'&&(f==='all'||(f==='live'?p.count>0:f==='single'?!p.via:f==='dual'?!!p.via:p.bad||p.status==='已过期'))
+ const directMatches=(p,f)=>f==='all'||f==='direct'||(f==='live'&&p.count>0)||(f==='error'&&p.bad)
+ const shownDirect=directRows.filter(p=>directMatches(p,meshFilter))
  const list=rows.filter(p=>matches(p,meshFilter))
  const rank=p=>meshFilter==='error'?(p.bad?0:1):p.count?-1-(p.down||0)-(p.up||0):p.ok?1:p.bad?3:2
  list.sort((a,b)=>sort==='speed'?b.speed-a.speed:sort==='delay'?((a.ok&&a.x.ms)||Infinity)-((b.ok&&b.x.ms)||Infinity):hosts.indexOf(a.host)-hosts.indexOf(b.host)||Number(!!a.via)-Number(!!b.via)||hosts.indexOf(a.via)-hosts.indexOf(b.via))
- const pick=list.find(p=>p.id===meshPick)||list.slice().sort((a,b)=>rank(a)-rank(b))[0]
+ const relayPick=list.find(p=>p.id===meshPick)||list.slice().sort((a,b)=>rank(a)-rank(b))[0]
+ const chosenDirect=shownDirect.find(d=>d.label===meshPick)||(!relayPick||(!relayPick.count&&relayPick.id!==meshPick&&meshFilter!=='error')?shownDirect.find(d=>d.count)||(!relayPick&&shownDirect[0]):null)
+ const pick=chosenDirect?null:relayPick
  drawSegments(s.mesh,r,pick)
  const ready=rows.filter(p=>p.ok).length,measured=rows.filter(p=>!p.external&&(p.ok||p.bad)).length
  const expired=rows.filter(p=>p.status==='已过期').length
- const summary=!hosts.length?'暂无可用节点':!managed?'仅外部 TCP · 检测节点可测握手':expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
+ const summary=!hosts.length?(directRows.length?'无中转节点':'暂无可用节点'):!managed?'仅外部 TCP · 检测节点可测握手':expired&&!ready?'过期 '+expired+' 条':measured?ready+' / '+measured+' 可达':'尚未检测'
  const active=s.mesh.flows?traffic.count:Object.values(t.active||{}).reduce((a,b)=>a+b,0)
- const title=pick?(pick.count?'使用中':'预览')+' · '+(pick.via?'多跳':pick.bond?'聚合':s.mesh.capabilities[pick.host]?'单跳':'外部 TCP'):'路径概览'
+ const title=chosenDirect?(chosenDirect.count?'使用中':'预览')+' · '+chosenDirect.label:pick?(pick.count?'使用中':'预览')+' · '+(pick.via?'多跳':pick.bond?'聚合':s.mesh.capabilities[pick.host]?'单跳':'外部 TCP'):'路径概览'
  const heading='<div class="row netHeading"><h3>'+title+'</h3><div class="tools">'+chip('映射 · '+active+' 个连接',active?'blue':'')+rateText(key,{up:t.upRate,down:t.downRate},'chip blue')+'</div></div>'
  const share=meshShares(key,traffic)
  const live=list.filter(p=>p.count).map(p=>{
@@ -838,42 +914,41 @@ function drawMesh(s){
   const mode=esc([type,...(p.protocols||[]),stage].join(' · '))
   return '<button data-net-live="'+esc(p.id)+'" aria-pressed="'+(p===pick)+'"><span>'+mode+' · '+p.count+' 条</span>'+share(p.id,p,[r.listen,p.host,p.via,r.direct||r.alternate||r.serverRoute||r.name].filter(Boolean).join(' → '))+'</button>'
  })
- if(['all','live'].includes(meshFilter))for(const [label,v] of traffic.direct){
-  live.push('<div><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span>'+share(label,v,r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</div>')
+ if(['all','live','direct'].includes(meshFilter))for(const [label,v] of traffic.direct){
+  live.push('<button data-net-live="'+esc(label)+'" aria-pressed="'+(chosenDirect?.label===label)+'"><span>'+esc([label,...(v.protocols||[])].join(' · '))+' · '+v.count+' 条</span>'+share(label,v,r.listen+' → '+(label==='备用直连'?r.alternate:r.direct))+'</button>')
  }
- const change=traffic.change&&['all','live'].includes(meshFilter)?'<div class="laneChange">本映射最近调度 · '+esc(new Date(traffic.change.at).toLocaleTimeString())+' · '+esc(traffic.change.reason)+'</div>':''
- const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':''
+ const change=traffic.change&&['all','live'].includes(meshFilter)?'<div class="laneChange">本映射最近调度 · '+esc(new Date(traffic.change.at).toLocaleTimeString())+' · '+esc(traffic.change.reason)+'</div>':'<div class="laneChange" hidden></div>'
+ const panel=live.length?'<div class="netLive">'+live.join('')+'</div>':'<div class="netLive" hidden></div>'
  const visible=meshFilter==='all'?hosts:hosts.filter(h=>list.some(p=>meshNodes(p).includes(h)))
- const direct=['all','live'].includes(meshFilter)?traffic.direct:new Map()
- const diagram=pick||direct.size?meshMap(visible,list,pick,r,s,direct)+(pick?meshDetail(pick,s,r):''):'<p class="netEmpty">'+(meshFilter==='live'?'当前没有使用中的路径':'当前分类暂无路径')+'</p>'
- const trends=(pick?pathTrend(pick.id,[pick.host,pick.via].filter(Boolean).join(' → ')):'')+
-  [...direct.keys()].map(label=>pathTrend(label,label)).join('')
- const toolbar=Object.keys(filters).map(f=>'<button data-net-filter="'+f+'" aria-pressed="'+(f===meshFilter)+'">'+filters[f]+' '+(rows.filter(p=>matches(p,f)).length+(['all','live'].includes(f)?traffic.direct.size:0))+'</button>').join('')
+ const mapped=chosenDirect?{...r,direct:chosenDirect.address}:r
+ const diagram=pick||chosenDirect?meshMap(visible,list,pick,mapped,s,shownDirect,chosenDirect)+(pick?meshDetail(pick,s,r):directDetail(chosenDirect,r)):'<p class="netEmpty">'+(meshFilter==='live'?'当前没有使用中的路径':'当前分类暂无路径')+'</p>'
+ const trends=pick?pathTrend(pick.id,[pick.host,pick.via].filter(Boolean).join(' → ')):chosenDirect?pathTrend(chosenDirect.label,chosenDirect.label):''
+ const toolbar=Object.keys(filters).map(f=>'<button data-net-filter="'+f+'" aria-pressed="'+(f===meshFilter)+'">'+filters[f]+' '+(rows.filter(p=>matches(p,f)).length+directRows.filter(p=>directMatches(p,f)).length)+'</button>').join('')
  const labels=['入口','出口','路径耗时','节点间带宽','状态']
  const table=list.map(p=>{
   const status=p.count?p.count+' 连接':p.status
   const cell=(label,text)=>'<span data-label="'+label+'">'+esc(text)+'</span>'
-  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',pathBandwidth(p,'—'))+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
+  return '<button class="netRow" data-net-id="'+esc(p.id)+'" aria-pressed="'+(p.id===pick?.id)+'">'+cell('入口',p.host)+cell('出口',p.external?'外部 TCP':p.via||'单跳')+cell('路径耗时',p.error?'—':meshMS(p.x.ms))+cell('节点间带宽',pathBandwidth(p,'—'))+chip(status,p.count?'blue':p.ok?'good':p.bad?'bad':'')+'</button>'
  }).join('')
- patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+change+diagram+trends+qualitySummary(pick,t,s,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
+ patchHTML($('meshPaths'),'<section class="netOverview"><div class="netTabs">'+toolbar+'</div>'+heading+panel+change+diagram+directTable(shownDirect,chosenDirect)+'<div class="trendSlot">'+trends+'</div>'+qualitySummary(pick,t,s,chosenDirect,directHistory,r)+'</section><div class="netFoot">'+chip(summary,ready?'good':'')+'<span>'+(s.mesh.interval==null?'路径检测':s.mesh.interval?'低负载时每 '+Number(s.mesh.interval)+' 分钟轮检一个映射':'自动检测已关闭')+'</span></div>'+
  (table?'<section class="netTable"><div class="netRow netLabels">'+labels.map(l=>'<span>'+l+'</span>').join('')+'</div>'+table+'</section>':'')+
  '<p class="netHint">占比按本映射全部活跃路径的上下行合计速率计算，每 2 秒更新。聚合连接分路径展示。「检测路径」手动测试候选线路，结果参与后续选路。点选节点仅预览。路径耗时不含本机到入口。外部 TCP 握手不计入路径可达率。'+(expired?' '+expired+' 条记录已过期，可重新检测。':!measured&&enabled&&managed?' 点击「检测路径」获取实测数据。':'')+'</p>')
  meshCache=signature
  animateMesh()
 }
 function selectMapItem(e){
- const b=e.target.closest('button,[data-point]')
+ const b=e.target.closest('button,[data-point],[data-direct]')
  if(!b||!state?.mesh)return
  const {netFilter,netId,point,cycle}=b.dataset
  if(netFilter){meshFilter=netFilter;meshPick=''}
- if(netId||b.dataset.netLive)meshPick=netId||b.dataset.netLive
+ if(netId||b.dataset.netLive||b.dataset.direct)meshPick=netId||b.dataset.netLive||b.dataset.direct
  if(cycle||point){
   const items=[...$('meshPaths').querySelectorAll('[data-net-id]')]
   const current=items.findIndex(el=>el.getAttribute('aria-pressed')==='true')
   if(cycle&&items.length)meshPick=items[(current+Number(cycle)+items.length)%items.length].dataset.netId
   if(point){
    const key=$('meshRoute').value
-   const paths=meshRows(state,key,[...new Set(items.map(el=>el.dataset.netId.split('|')[0]))],state.rows[key].active,Date.now()/1000)
+   const paths=meshRows(state,key,[...new Set(items.filter(el=>el.dataset.netId.includes('|')).map(el=>el.dataset.netId.split('|')[0]))],state.rows[key].active,Date.now()/1000)
    const choices=paths.filter(p=>(meshNodes(p).includes(point))&&items.some(el=>el.dataset.netId===p.id))
    const weight=p=>p.count?0:p.ok?1:p.bad?3:2
    choices.sort((a,b)=>weight(a)-weight(b)||Number(b.host===point)-Number(a.host===point))
@@ -887,7 +962,7 @@ function selectMapItem(e){
 }
 $('meshPaths').onclick=selectMapItem
 $('meshPaths').onkeydown=e=>{
- if(e.target.closest('[data-point]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectMapItem(e)}
+ if(e.target.closest('[data-point],[data-direct]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectMapItem(e)}
 }
 if(window.ResizeObserver)new ResizeObserver(()=>{if(view==='topology'&&state?.mesh)drawMesh(state)}).observe($('meshPaths'))
 $('meshSort').onchange=()=>drawMesh(state)
@@ -1312,20 +1387,56 @@ function diagnosticText(d){
  if(!d)return '暂无诊断'
  return [d.TCP,d.Sent?'QUIC DATAGRAM · 往返丢包 '+Math.round(100*(1-d.Received/d.Sent))+'%（收到 '+d.Received+'/'+d.Sent+'）'+(d.Received?' · RTT '+meshMS(d.RTT):''):d.Datagram,clock(d.At*1000)].filter(Boolean).join(' · ')
 }
-function qualitySummary(p,t,s,r){
- if(!p)return ''
- const direct=t.policy?.direct==='prefer'?(t.retry>0?'直连冷却 '+t.retry+' 秒':'直连优先，失败后尝试中转'):'中转'
- const why=t.selectionReason||(t.preference==='bandwidth'?'剩余带宽优先':'低延迟与稳定性优先')
- const reason=t.policy?.direct==='only'?'仅直连':[direct,t.spill?'负载分流':t.large?'大流量':'小流量',why].join(' · ')
- const order=t.policy?.direct==='only'?'':(t.candidates||[]).join(' › ')
- const history=s.mesh.history?.[p.host]||[], hour=Math.floor(Date.now()/3600000)
+function hourlyBars(history){
+ const hour=Math.floor(Date.now()/3600000)
  const bars=Array.from({length:24},(_,i)=>{
   const k=hour-23+i,h=history.find(x=>x.Hour===k)
   const rate=h?.Checks?Math.round(100*h.Success/h.Checks):null
   const text=new Date(k*3600000).getHours()+' 时 · '+(rate==null?'无检测':rate+'% 成功 · '+h.Checks+' 次'+(h.Success?' · '+meshMS(h.MS/h.Success):''))+(h?.Mbps?' · '+mb(h.Mbps):'')
   return '<span title="'+esc(text)+'" aria-label="'+esc(text)+'" style="height:'+Math.max(7,rate||0)+'%;background:'+(rate==null?'currentColor':rate<70?'#dd7454':'#0caa89')+';opacity:'+(rate==null?.2:1)+'"></span>'
  }).join('')
- return '<div class="netFoot">新连接预选 · '+esc(reason)+' '+esc(order)+'</div><div class="netFoot">'+esc(p.host)+' · 近 24 小时检测成功率 · 灰色为无样本</div><div class="qualityBars">'+bars+'</div><div class="netFoot">'+esc(diagnosticText(s.mesh.diagnostics?.[p.host]))+'</div>'
+ return bars
+}
+// Each stream frame contains active flows and a delta of completed flows.
+// Rebuild from the bounded snapshot so refreshes never double-count attempts.
+function directSamples(mesh,key,paths){
+ const first=Math.floor(Date.now()/3600000)-23
+ const buckets=new Map(paths.map(p=>[p.label+' '+p.address,new Map()]))
+ if(buckets.size)for(const rows of [mesh.recent,mesh.flows])for(const f of rows||[]){
+  if(f.listen!==key||f.protocol==='udp'||!f.start)continue
+  const Hour=Math.floor(f.start/3600000)
+  if(Hour<first||Hour>first+23)continue
+  for(const a of f.attempts||[]){
+   const series=buckets.get(a.address)
+   if(!series)continue
+   const h=series.get(Hour)||{Hour,Checks:0,Success:0,MS:0}
+   h.Checks++
+   if(!a.error){h.Success++;h.MS+=a.ms||0}
+   series.set(Hour,h)
+  }
+ }
+ return Object.fromEntries(paths.map(p=>[p.label,[...buckets.get(p.label+' '+p.address).values()]]))
+}
+function directQuality(p,history,r){
+ const title=esc(p.label+' · '+(p.address||'—'))
+ const counts=history.reduce((a,h)=>[a[0]+h.Success,a[1]+h.Checks,a[2]+h.MS],[0,0,0])
+ const [ok,total,ms]=counts
+ const rate=total?Math.round(100*ok/total)+'%（成功 '+ok+'/'+total+'）'+(ok?' · 平均 '+(ms?'约 '+meshMS(ms/ok):'&lt;1 ms'):''):'暂无样本'
+ const last=p.last
+ const recent=last?.at?'最近 TCP 建连 · '+(last.error?'失败 · '+esc(last.error):last.ms===0?'&lt;1 ms':meshMS(last.ms))+' · '+esc(last.at):'暂无 TCP 建连记录'
+ const details=r.protocol==='udp'?'UDP 会话不提供 TCP 建连样本。':'按当前核心保留的连接记录统计（最多 2000 条已结束连接及当前连接），按连接开始时间分组。'
+ return '<div class="directQuality"><div class="netFoot">'+title+' · 近 24 小时 TCP 建连成功率 · 灰色为无样本</div><div class="qualityBars">'+hourlyBars(history)+'</div><div class="netFoot">'+rate+' · '+recent+'</div><details class="netHint"><summary>统计说明</summary>'+details+'直连不经过中转控制端口，无中转 TLS 和 QUIC 丢包数据。</details></div>'
+}
+function qualitySummary(p,t,s,chosenDirect,directHistory,r){
+ if(!p&&!chosenDirect)return ''
+ const direct=t.policy?.direct==='prefer'?(t.retry>0?'直连冷却 '+t.retry+' 秒':'直连优先，失败后尝试中转'):'中转'
+ const why=t.selectionReason||(t.preference==='bandwidth'?'剩余带宽优先':'低延迟与稳定性优先')
+ const reason=t.policy?.direct==='only'?'仅直连':[direct,t.spill?'负载分流':t.large?'大流量':'小流量',why].join(' · ')
+ const order=t.policy?.direct==='only'?'':(t.candidates||[]).join(' › ')
+ const preview='<div class="netFoot">新连接预选 · '+esc(reason)+' '+esc(order)+'</div>'
+ if(chosenDirect)return preview+directQuality(chosenDirect,directHistory[chosenDirect.label],r)
+ const bars=hourlyBars(s.mesh.history?.[p.host]||[])
+ return preview+'<div class="netFoot">'+esc(p.host)+' · 近 24 小时检测成功率 · 灰色为无样本</div><div class="qualityBars">'+bars+'</div><div class="netFoot">'+esc(diagnosticText(s.mesh.diagnostics?.[p.host]))+'</div>'
 }
 let diagnosticReport=''
 $('runDiagnostic').onclick=async()=>{

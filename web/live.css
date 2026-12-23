@@ -504,3 +504,29 @@ body:not([data-view=all]) #relayPower{display:none}
  .releaseNodes .versionRow{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
 }
 .laneChange{color:var(--secondary);font-size:12px;overflow-wrap:anywhere;margin:8px 0}
+.directPaths{margin:10px 0;container-type:inline-size}
+.directPaths .netRow{grid-template-columns:.75fr 1.45fr 1.25fr minmax(100px,1fr) .8fr}
+.directRates{display:grid;justify-content:end;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px}
+@container (min-width:720px){
+ .directPaths .netRow{grid-template-columns:.72fr 1.65fr 1.45fr 204px .86fr}
+ .directRates{grid-auto-flow:column;gap:10px}
+}
+.directPaths small{display:block;color:var(--secondary)}
+@media(max-width:760px){
+ .directPaths .netRow{grid-template-columns:minmax(0,1fr) auto}
+ .directRates{grid-auto-flow:column;justify-content:start;gap:10px}
+ .directPaths .netRow>span:nth-child(2){grid-column:1}
+ .directPaths .netRow>span:last-child{grid-column:2;grid-row:1/3}
+ .directPaths .netRow>span:nth-child(3),.directPaths .netRow>span:nth-child(4){grid-column:1/-1}
+ .directPaths .netRow>span:nth-child(3):before{content:"最近 TCP 建连 · "}
+ .netOverview .netTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+.directQuality{overflow-wrap:anywhere}
+.routePlot [data-direct]{cursor:pointer;outline:none}
+.routePlot .directHit{fill:none;stroke:transparent;stroke-width:24;pointer-events:stroke}
+.routePlot [data-direct] rect{stroke:var(--wire)}
+.routePlot [data-direct]:is(:hover,:focus-visible,.chosen) rect{stroke:var(--action);stroke-width:2}
+.routePlot [data-direct].chosen rect{fill:var(--tint)}
+.routePlot [data-direct].chosen text{fill:var(--accent)}
+.directQuality summary{cursor:pointer;color:var(--secondary)}
+.routePlot [data-direct] text{pointer-events:none}

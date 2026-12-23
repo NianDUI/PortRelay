@@ -169,6 +169,93 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   assert(await p.evaluate(()=>[...pathHistory.paths.values()].every(a=>a.length===1)))
   assert((await p.locator('.netLive').innerText()).includes('辅助下载'))
  }
+ for(const width of [1060,390]){
+  await p.setViewportSize({width,height:800})
+  await p.evaluate(()=>{
+   const r=state.config.routes[0],t=state.rows[r.listen]
+   r.alternate='10.144.0.14:443';state.sampleAt+=2000
+   t.attempts={['直连 '+r.direct]:{at:'12:32:34',error:'超时'},['备用直连 '+r.alternate]:{at:'12:32:35',ms:45}}
+   state.mesh.flows=[{listen:r.listen,connected:1,line:'备用直连',downRate:2048}]
+   meshFilter='all';drawMesh(state)
+  })
+  const lines=p.locator('.directPaths .netRow:not(.netLabels)')
+  assert.equal(await lines.count(),2)
+  assert((await lines.first().innerText()).includes('超时'))
+  assert((await lines.last().innerText()).includes('45 ms'))
+  await p.evaluate(()=>{
+   const r=state.config.routes[0]
+   const make=(listen,start,attempts)=>({listen,start,protocol:'tcp',attempts})
+   const a={address:'直连 '+r.direct,ms:30},b={address:'备用直连 '+r.alternate,ms:45}
+   state.mesh.recent=[make(r.listen,Date.now(),[a,b]),make(r.listen,Date.now(),[{...a,error:'failed'}]),make('other',Date.now(),[a]),make(r.listen,Date.now()-86400000,[a])]
+   drawMesh(state)
+  })
+  await lines.first().click()
+  assert.equal(await lines.first().getAttribute('aria-pressed'),'true')
+  assert.equal(await p.locator('.directQuality .qualityBars span').count(),24)
+  assert((await p.locator('.directQuality').innerText()).includes('50%（成功 1/2）'))
+  await p.evaluate(()=>{meshCache='';drawMesh(state)})
+  assert((await p.locator('.directQuality').innerText()).includes('50%（成功 1/2）'))
+  await lines.last().click()
+  assert((await p.locator('.directQuality').innerText()).includes('100%（成功 1/1）'))
+  assert.equal(await p.locator('.routePlot .destination title').textContent(),'10.144.0.14:443')
+  await p.locator('button.netRow[data-net-id*="|"]').first().click()
+  assert.equal(await p.locator('.directQuality').count(),0)
+  const primary=p.locator('[data-direct="直连"]'),alt=p.locator('[data-direct="备用直连"]')
+  await primary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}))
+  const pt=await primary.locator('path').evaluate(path=>{
+   const at=path.getPointAtLength(path.getTotalLength()*.37)
+   const pt=at.matrixTransform(path.getScreenCTM())
+   return [pt.x,pt.y+2]
+  })
+  await p.mouse.click(...pt)
+  assert.equal(await primary.getAttribute('aria-pressed'),'true')
+  assert((await p.locator('.netDetails').innerText()).includes('目标 · 直连'))
+  await alt.locator('rect').click()
+  assert.equal(await alt.getAttribute('aria-pressed'),'true')
+  assert.equal(await p.locator('.pathTrend').count(),1)
+  await primary.press('Enter')
+  assert.equal(await primary.getAttribute('aria-pressed'),'true')
+  await p.locator('[data-net-filter=direct]').click()
+  assert.equal(await lines.count(),2)
+  assert.equal(await p.locator('.routePlot .destination title').textContent(),'10.144.0.14:443')
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await p.locator('[data-net-filter=live]').click()
+  assert.equal(await lines.count(),1)
+  await p.locator('[data-net-filter=error]').click()
+  assert.equal(await lines.count(),1)
+  await p.evaluate(()=>{state.mesh.flows=[];meshFilter='direct';drawMesh(state)})
+  assert.equal(await lines.count(),2)
+  assert((await lines.last().innerText()).includes('空闲'))
+  assert(await p.evaluate(()=>{
+   meshFilter='all';meshPick='直连';drawMesh(state)
+   const plot=document.querySelector('.routePlot'),line=plot.querySelector('[data-direct="直连"]')
+   const info=document.querySelector('.directQuality details')
+   info.open=true
+   const cert=$('cert'),selection=getSelection()
+   setTextIfChanged(cert,'客户端证书 · 到期 2027-12-15　 /　端口轮换 · 5m')
+   selection.selectAllChildren(cert)
+   for(const active of [true,false]){
+    state.mesh.flows=active?[{listen:$('meshRoute').value,connected:1,line:'直连',downRate:1024,change:{at:Date.now(),reason:'测试'}}]:[]
+    state.sampleAt+=2100;drawMesh(state)
+    setTextIfChanged(cert,cert.textContent)
+    if(!plot.isConnected||!line.isConnected||!info.open||!info.isConnected||selection.toString()!==cert.textContent)return false
+    if(document.querySelector('.netLive').hidden===active||line.getAttribute('aria-pressed')!=='true')return false
+   }
+   return true
+  }))
+ }
+ for(const width of [390,920,1060,1280]){
+  await p.setViewportSize({width,height:800})
+  const heights=await p.evaluate(()=>[0,645,2806,1048575,1073741823].map(rate=>{
+   const live={up:rate,down:rate}
+   patchHTML(document.querySelector('.directPaths').parentNode,directTable([{label:'直连',address:'198.100.200.101:443',live,status:'13 连接',count:13,last:{at:'11:29:10',ms:241}}]))
+   const cell=document.querySelector('.directRates')
+   if(cell.scrollWidth>cell.clientWidth+1)throw Error('速率溢出 '+innerWidth+' '+cell.innerText)
+   return cell.parentNode.offsetHeight
+  }))
+  assert.equal(new Set(heights).size,1)
+ }
+
  assert.deepEqual(errors,[])
  console.log('External TCP topology passed')
  }finally{await browser.close()}
