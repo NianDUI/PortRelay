@@ -143,7 +143,7 @@ function scheduling(p,prefix,local=true){
  return '<details class="schedule"><summary>智能流量调度 · '+(modes[p.schedule]||'继承')+'</summary><p>新策略在建连时生效。映射优先于节点，节点优先于全局。留空继承上一级。</p><div class="grid"><label>带宽来源<select data-path="'+prefix+'.schedule">'+(local?'<option value="">继承</option>':'')+options+'</select></label>'+
  Object.entries(thresholds).map(([k,title])=>field(title,prefix+'.'+k,p[k],'number',local?'继承':'必填')).join('')+
  (local?'':field('空闲自动测速 · 小时（-1 关闭）','speedHours',c.speedHours,'number'))+
- (local||!Object.values(state.rows).some(row=>row.supportsAutoTopology)?'':field('本机自动拓扑 · 分钟（-1 关闭）','topologyMinutes',c.topologyMinutes||5,'number'))+'</div><p>手填 Mbps 优先。自动学习结合 24 小时内测速和近 6 小时业务峰值。自动测速仅限未手填带宽的托管节点，每次最多 8 MiB，外部 TCP 需手动测速。</p></details>'
+ (local||!Object.values(state.rows).some(row=>row.supportsAutoTopology)?'':field('本机自动拓扑 · 分钟（-1 关闭）','topologyMinutes',c.topologyMinutes||5,'number'))+'</div><p>手填 Mbps 优先。自动学习结合近 30 天测速和近 6 小时业务峰值，测速满 7 天后逐步降低权重。切换网络或持续降速后可在空闲时提前复测。自动测速仅限未手填带宽的托管节点，每次最多 8 MiB，外部 TCP 需手动测速。</p></details>'
 }
 function policy(p,prefix,local=false){
  function select(label,key,choices){

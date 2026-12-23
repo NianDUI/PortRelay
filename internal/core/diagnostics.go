@@ -160,6 +160,10 @@ func (m *manager) switchNetwork(id string) {
 	m.network = id
 	m.meters = map[string]*capacity{}
 	m.restoreQuality()
+	// Returning to a known network warrants a fresh test after the cooldown.
+	for _, b := range m.meters {
+		b.retest = true
+	}
 	if err := m.applyRuntime(m.cfg, false, false); err != nil {
 		m.network = previous
 		m.meters = meters

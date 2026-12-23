@@ -21,9 +21,29 @@ type measurement struct {
 	Mbps     float64 `json:"mbps"`
 	At       int64   `json:"at"`
 }
+
+const speedDay = 24 * 60 * 60
+
+// Keep the raw result for display. Decay only its scheduling contribution.
+func (s measurement) weight(now int64) float64 {
+	if s.At <= 0 || now < s.At || s.Mbps <= 0 {
+		return 0
+	}
+	days := float64(now-s.At) / speedDay
+	if days < 7 {
+		return 1
+	}
+	if days >= 30 {
+		return 0
+	}
+	return 1 - .5*(days-7)/23
+}
+
 type capacity struct {
-	probe      diagnostic
-	transports map[string]transportSample
+	retest                       bool
+	fastAt, lowSince, lastWindow int64
+	probe                        diagnostic
+	transports                   map[string]transportSample
 	sync.Mutex
 	totalUp, totalDown         int64
 	window                     [6]bucket
@@ -36,11 +56,12 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
-	Transports map[string]transportSample `json:"transports,omitempty"`
-	Peak       float64                    `json:"peak,omitempty"`
-	PeakAt     int64                      `json:"peakAt,omitempty"`
-	latencyMS  float64
-	degraded   bool
+	SampleWeight float64                    `json:"sampleWeight"`
+	Transports   map[string]transportSample `json:"transports,omitempty"`
+	Peak         float64                    `json:"peak,omitempty"`
+	PeakAt       int64                      `json:"peakAt,omitempty"`
+	latencyMS    float64
+	degraded     bool
 	measurement
 	TotalUp   int64   `json:"totalUp"`
 	TotalDown int64   `json:"totalDown"`
@@ -86,6 +107,7 @@ func (p *pool) usage(now int64) utilization {
 	defer b.Unlock()
 	u.Transports = maps.Clone(b.transports)
 	u.measurement = b.sample
+	u.SampleWeight = b.sample.weight(now)
 	if b.peakAt > 0 && now-b.peakAt < 21600 {
 		u.Peak, u.PeakAt = b.peak, b.peakAt
 	}
@@ -95,11 +117,12 @@ func (p *pool) usage(now int64) utilization {
 	u.TotalUp, u.TotalDown = b.totalUp, b.totalDown
 	t := defaults.overlay(p.tuning)
 	if u.Limit == 0 {
-		if now-b.sample.At < 86400 {
+		if u.SampleWeight > 0 {
 			u.Limit = b.sample.Mbps
 			if t.Mode == "learn" && b.sample.Estimate > 0 {
 				u.Limit = b.sample.Estimate
 			}
+			u.Limit *= u.SampleWeight
 		}
 		if t.Mode == "learn" {
 			if now-b.peakAt < 21600 {
@@ -274,12 +297,24 @@ func (m *manager) startMeasurements(nodes []*pool, mode string) {
 }
 func (b *capacity) updateMeasurement(rate float64, now int64) {
 	estimate := rate
-	if now-b.sample.At < 86400 && b.sample.Mbps > 0 {
+	if weight := b.sample.weight(now); weight > 0 {
 		previous := b.sample.Estimate
 		if previous <= 0 {
 			previous = b.sample.Mbps
 		}
-		estimate = 0.6*previous + 0.4*rate
+		// A day-old measurement should not dominate a fresh test.
+		history := .6
+		if now-b.sample.At >= speedDay {
+			history = .25 * weight
+		}
+		estimate = history*previous + (1-history)*rate
 	}
+	if b.retest && rate < b.sample.Mbps/2 {
+		// A confirmed drop invalidates the pre-drop peak.
+		b.peak, b.peakAt = 0, 0
+		estimate = rate
+	}
+	b.retest = false
+	b.fastAt, b.lowSince, b.lastWindow = 0, 0, 0
 	b.sample = measurement{Mbps: rate, Estimate: estimate, At: now}
 }

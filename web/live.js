@@ -217,14 +217,18 @@ function bandwidth(n,s){
  (x.limit?'<div class="load"><i class="'+(x.busy?'high':'')+'" style="width:'+Math.min(100,percent)+'%"></i></div>':'')+'</div>'
 }
 const sampleMethod=x=>x.method==='https'?'原生 HTTPS':x.method==='vless'?'VLESS 下载':'下载测速'
+function speedAge(at,now=Date.now()/1000){
+ const days=at?Math.floor((now-at)/86400):0
+ return days>=30?'仅历史记录':days>=7?'历史测速 · '+days+' 天前':days>=1?days+' 天前':''
+}
 function results(n,s){
  if(n.disabled)return ''
  const check=s.checks[n.host],x=s.bandwidth[n.host]||{}
- const tcp=n.type==='tcp',failed=!!s.speedError?.[n.host],expired=x.at&&Date.now()/1000-x.at>=86400
+ const tcp=n.type==='tcp',failed=!!s.speedError?.[n.host],age=speedAge(x.at)
  const method=sampleMethod(x)
- const rate=x.mbps&&!expired?(failed?'上次 ':'')+mb(x.mbps):n.mbps?mb(n.mbps)+' 配置':tcp&&x.peak?'观测 '+mb(x.peak):expired?'测速已过期':'未测速'
+ const rate=n.mbps?mb(n.mbps)+' 配置':x.mbps?(failed?'上次 ':'')+mb(x.mbps)+(age?' · '+age:''):tcp&&x.peak?'观测 '+mb(x.peak):'未测速'
  const label=check?.at?check.at+' · '+(check.error?'失败':check.ms+' ms'):'未检测'
- const detail=[tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',expired?'测速结果已过期':''].filter(Boolean)
+ const detail=[tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',!n.mbps&&x.mbps&&x.sampleWeight<1?'测速权重 '+Math.round(x.sampleWeight*100)+'%':''].filter(Boolean)
  return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc((tcp?'TCP ':'')+label)+' · <strong>'+esc(rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
 }
 function speedButton(n,s){
@@ -510,7 +514,7 @@ function meshRows(s,key,hosts,active,now,traffic=meshTraffic(s,key)){
     const status=error?'入口异常':check?.at?'握手成功':check?'检测中':'未检测'
     const {mbps,method,at,peak,peakAt}=s.bandwidth?.[host]||{}
     rows.push({id:meshID(host,''),host,via,x:{},...v,count,status,error,speed:0,ok:false,bad:!!error,
-     external:{port:external.ports?.[0],mbps,method,at,peak,peakAt,expired:!!at&&now-at>=86400,failed:!!s.speedError?.[host]}})
+     external:{port:external.ports?.[0],mbps,method,at,peak,peakAt,age:speedAge(at,now),failed:!!s.speedError?.[host]}})
     continue
    }
    const stale=!!x.at&&now-x.at>300
@@ -780,7 +784,7 @@ function meshDetail(p,s,r){
  if(p.external){
   const e=p.external,latency=check?.at&&!check.error?(check.ms===0?'<1 ms':meshMS(check.ms)):''
   const tcp=['TCP 握手',check?.at,latency||p.status].filter(Boolean).join(' · ')
-  const sample=e.mbps&&e.at?[sampleMethod(e),mb(e.mbps),new Date(e.at*1000).toLocaleString(),e.expired?'已过期':''].filter(Boolean).join(' · '):''
+  const sample=e.mbps&&e.at?[sampleMethod(e),mb(e.mbps),new Date(e.at*1000).toLocaleString(),e.age].filter(Boolean).join(' · '):''
   const peak=e.peak?'业务峰值 '+mb(e.peak)+' · 5 秒均值 · '+clock(e.peakAt*1000):''
   const details=[e.failed?'最近一次下载测速失败':'',sample,peak].filter(Boolean)
   return '<div class="netDetails">'+hop('本机',r.listen,tcp)+hop('外部 TCP',p.host,e.port?'端口 '+e.port:'固定转发')+

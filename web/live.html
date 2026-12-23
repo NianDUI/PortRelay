@@ -9,7 +9,7 @@
   <div class="runPref"><div><b>端口转发</b><p>关闭会断开当前连接并释放监听端口。重启后记住本机状态。</p></div><button id="toolPower" class="runSwitch" role="switch" aria-label="端口转发" aria-checked="false"></button></div>
   <div id="loginRow" class="runPref"><div><b id="loginLabel">开机自启</b><p>仅对本机生效，不改变转发开关。</p></div><button id="loginSwitch" class="runSwitch" role="switch" aria-labelledby="loginLabel" aria-checked="false"></button></div>
  </section>
- <section><h2>网络诊断</h2><button id="toolProbe">检测节点</button><button id="toolSpeed">测试下载带宽</button><p>延迟检查验证 TLS 控制和数据端口。测速逐台下载测试数据，每台最多 8 MiB，结果有效期 24 小时。</p><div id="toolRates"></div><p id="helper" style="overflow-wrap:anywhere"></p></section>
+ <section><h2>网络诊断</h2><button id="toolProbe">检测节点</button><button id="toolSpeed">测试下载带宽</button><p>延迟检查验证 TLS 控制和数据端口。测速逐台下载测试数据，每台最多 8 MiB，前 7 天保留测速权重，之后逐步降低，满 30 天仅保留历史记录。</p><div id="toolRates"></div><p id="helper" style="overflow-wrap:anywhere"></p></section>
  <section><h2>配置与备份</h2><button data-edit="global">全局策略</button><button data-edit="nodes">管理节点</button><button id="export">导出配置</button><button id="import">导入配置</button><input id="file" type="file" accept=".json" hidden><p>仅导出客户端 JSON，不包含证书、私钥或连接记录。</p></section>
  <section><h2>虚拟局域网</h2>
  <p>通过 WireGuard 连接指定设备。仅本机配置，私钥不参与同步。每条共享规则仅允许指定公钥对应的设备访问本机服务。</p>

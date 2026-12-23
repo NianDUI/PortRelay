@@ -112,7 +112,7 @@ func TestCapacityLearning(t *testing.T) {
 		t.Fatal(u)
 	}
 	p.Mbps = 0
-	if u := p.usage(now + 86400); u.Limit != 0 {
+	if u := p.usage(now + speedDay); u.Limit != 5 {
 		t.Fatal(u)
 	}
 }
@@ -243,5 +243,85 @@ func TestWeightedAndPreview(t *testing.T) {
 	f.preview(now)
 	if len(f.boost) != 1 || r.stats.hotUntil.Load() <= now.Unix() {
 		t.Fatal("preview")
+	}
+}
+
+func TestSpeedHistory(t *testing.T) {
+	const now = 10000000
+	b := &capacity{sample: measurement{At: now, Mbps: 100, Estimate: 80}}
+	p := &pool{relay: relay{tuning: defaults}, meter: b}
+	for _, tc := range []struct{ days, limit int }{{1, 80}, {7, 80}, {18, 61}, {29, 42}, {30, 0}, {90, 0}} {
+		u := p.usage(now + int64(tc.days)*speedDay)
+		if int(math.Round(u.Limit)) != tc.limit || u.Mbps != 100 {
+			t.Fatalf("%d days: %+v", tc.days, u)
+		}
+	}
+	b.peak, b.peakAt = 15, now+30*speedDay
+	if u := p.usage(b.peakAt); u.Limit != 15 {
+		t.Fatal(u)
+	}
+	p.Mbps = 7
+	if u := p.usage(b.peakAt); u.Limit != 7 {
+		t.Fatal(u)
+	}
+	b.updateMeasurement(20, b.peakAt)
+	if b.sample.Estimate != 20 {
+		t.Fatal(b.sample)
+	}
+}
+
+func TestSpeedRetest(t *testing.T) {
+	const now = 10000000
+	b := &capacity{sample: measurement{At: now - 3600, Mbps: 10}}
+	p := &pool{relay: relay{tuning: defaults}, meter: b}
+	stats := &metrics{}
+	m := &manager{cfg: config{SpeedHours: 6}, pools: []*pool{p}, entries: map[string]mapping{"a": {state: &routeState{stats: stats}}}, flows: map[string]*flow{"idle": {}}}
+	for i := int64(0); i < 20; i++ {
+		b.observeSpeed(now+i, 2)
+	}
+	if b.retest || m.measureCandidate(now+20) != nil {
+		t.Fatal("low demand alone triggered test")
+	}
+	b.observeSpeed(now+20, 8)
+	for i := int64(21); i < 35; i++ {
+		b.observeSpeed(now+i, 2)
+	}
+	if b.retest {
+		t.Fatal("too early")
+	}
+	b.observeSpeed(now+35, 2)
+	if m.measureCandidate(now+35) != p {
+		t.Fatal("idle socket blocked retest")
+	}
+	stats.add(now+35, 16<<10, false)
+	if m.measureCandidate(now+35) != nil {
+		t.Fatal("busy")
+	}
+	b.lastTry = now + 35
+	if m.measureCandidate(now+50) != nil || m.measureCandidate(now+1835) != p {
+		t.Fatal("cooldown")
+	}
+	b.peak = 10
+	b.updateMeasurement(3, now+1835)
+	if b.retest || b.sample.Estimate != 3 || b.peak != 0 {
+		t.Fatal("drop not applied")
+	}
+	b.retest = true
+	if m.measureCandidate(now+1836) != nil || m.measureCandidate(now+3635) != p {
+		t.Fatal("network refresh cooldown")
+	}
+	m.cfg.SpeedHours = -1
+	if m.measureCandidate(now+3635) != nil {
+		t.Fatal("disabled")
+	}
+	m.cfg.SpeedHours = 6
+	p.Type = "tcp"
+	if m.measureCandidate(now+3635) != nil {
+		t.Fatal("external")
+	}
+	p.Type = ""
+	p.Mbps = 1
+	if m.measureCandidate(now+3635) != nil {
+		t.Fatal("manual")
 	}
 }

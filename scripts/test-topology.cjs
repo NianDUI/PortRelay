@@ -52,7 +52,14 @@ const html=read('index.html').replace('<!--LIVE-->',()=>read('live.html')).repla
   drawMesh(state)
  })
  const text=await p.locator('#meshPaths').innerText()
- for(const label of ['入口异常','已过期','下载测速失败','timeout'])assert(text.includes(label),label)
+ for(const label of ['入口异常','1 天前','下载测速失败','timeout'])assert(text.includes(label),label)
+ const samples=await p.evaluate(()=>[1,7,30].map(days=>{
+  const at=Date.now()/1000-days*86400
+  return results({host:'a'},{checks:{},bandwidth:{a:{mbps:10,at,sampleWeight:days===30?0:1}}})
+ }))
+ for(const [i,label] of ['1 天前','历史测速','仅历史记录'].entries()){
+  assert(samples[i].includes(label)&&samples[i].includes('10.00 Mbps')&&!samples[i].includes('已过期'))
+ }
  await p.evaluate(()=>{
   const h='192.0.2.2',key=$('meshRoute').value
   state.config.relays.push({host:h,control:12345})

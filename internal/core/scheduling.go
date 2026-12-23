@@ -308,8 +308,35 @@ func (p *pool) learn(sec int64) {
 	if peak < 0.064 {
 		return
 	}
+	b.observeSpeed(sec, peak)
 	if peak > b.peak || sec-b.peakAt >= 21600 {
 		b.peak, b.peakAt = peak, sec
+	}
+}
+
+// A quiet connection alone is not evidence of a slowdown. Require sustained
+// traffic after a recent fast transfer and only schedule a test, never demote.
+func (b *capacity) observeSpeed(sec int64, rate float64) {
+	if b.sample.weight(sec) == 0 || b.retest {
+		return
+	}
+	if sec != b.lastWindow+1 {
+		b.lowSince = 0
+	}
+	b.lastWindow = sec
+	ratio := rate / b.sample.Mbps
+	if ratio >= .7 {
+		b.fastAt = sec
+	}
+	if b.fastAt == 0 || sec-b.fastAt > 60 || ratio < .1 || ratio > .4 {
+		b.lowSince = 0
+		return
+	}
+	if b.lowSince == 0 {
+		b.lowSince = sec
+	}
+	if sec-b.lowSince >= 14 {
+		b.retest = true
 	}
 }
 
@@ -342,8 +369,26 @@ func (u utilization) available() float64 {
 }
 
 func (m *manager) autoMeasure(now int64) {
-	if m.probing || len(m.testing) > 0 || m.cfg.SpeedHours <= 0 || len(m.flows) > 0 {
-		return
+	if p := m.measureCandidate(now); p != nil {
+		m.startMeasurements([]*pool{p}, "")
+	}
+}
+
+// Called under the manager lock. Idle keepalive sockets may remain open.
+func (m *manager) measureCandidate(now int64) *pool {
+	if m.paused || m.diagnosing || m.probing || len(m.testing) > 0 || m.cfg.SpeedHours <= 0 {
+		return nil
+	}
+	var bytes int64
+	for _, e := range m.entries {
+		if e.state == nil || e.state.stats == nil {
+			continue
+		}
+		_, n := e.state.stats.snapshot(now)
+		bytes += n
+		if bytes >= 16<<10 {
+			return nil
+		}
 	}
 	for _, p := range m.pools {
 		if p.Type == "tcp" || p.Mode == "off" || p.Mbps > 0 {
@@ -351,13 +396,14 @@ func (m *manager) autoMeasure(now int64) {
 		}
 		b := p.meter
 		b.Lock()
-		due := now-b.sample.At >= int64(m.cfg.SpeedHours)*3600 && now-b.lastTry >= 1800
+		age := now - b.sample.At
+		due := (age >= int64(m.cfg.SpeedHours)*3600 || b.retest && age >= 1800) && now-b.lastTry >= 1800
 		b.Unlock()
 		if due {
-			m.startMeasurements([]*pool{p}, "")
-			return
+			return p
 		}
 	}
+	return nil
 }
 
 // Smooth weighted round-robin. Only actual dials advance the credits,
