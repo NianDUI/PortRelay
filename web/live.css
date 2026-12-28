@@ -234,11 +234,13 @@ h1{font-size:24px;letter-spacing:0;font-weight:650}
 #devices p{margin:6px 0;line-height:1.55}
 #devices .tools,#devices details{margin-top:12px}
 #devices textarea{box-sizing:border-box;resize:vertical;min-height:70px;width:100%;border:1px solid var(--line);border-radius:12px;background:var(--tile);color:var(--fg);padding:10px;margin-top:12px}
-#inviteBox{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+#inviteBox{margin-top:16px;display:flex;gap:20px;align-items:center;flex-wrap:wrap}
 #inviteBox div{min-width:190px;flex:1}
-#inviteQR{width:min(320px,100%);height:auto;image-rendering:pixelated}
+#inviteQR{max-width:100%;height:auto;image-rendering:pixelated}
 #syncRecords pre{max-height:260px;overflow:auto;padding:12px;border-radius:10px;background:var(--tile);white-space:pre-wrap}
 .deviceLine{padding:12px 0;border-top:1px solid var(--line)}
+#inviteTime{font-variant-numeric:tabular-nums}
+#scanStatus:empty{display:none}
 #syncFeedback{color:var(--secondary)}
 @media(max-width:760px){body:not(.embedded){padding-left:0!important}nav{display:flex;flex-direction:row;overflow-x:auto;flex-wrap:nowrap}nav button:not(.primary){font-size:13px;min-width:max-content;flex:none;gap:6px;padding:6px 10px}.bar{gap:6px}#live{margin:0}main{min-width:0}#devices .grid{grid-template-columns:1fr}#devices section{padding:14px}}
 

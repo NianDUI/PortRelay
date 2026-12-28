@@ -571,7 +571,8 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	if x.Action == "invite" {
 		b, _ := json.Marshal(invitation{a.local.Nodes[0], res.Code})
 		code := "PR1." + base64.RawURLEncoding.EncodeToString(b)
-		png, e := qrcode.Encode(code, qrcode.Medium, 580)
+		// Four pixels per module keeps the grid uniform at native display size.
+		png, e := qrcode.Encode(code, qrcode.Medium, -4)
 		if e != nil {
 			return nil, e
 		}

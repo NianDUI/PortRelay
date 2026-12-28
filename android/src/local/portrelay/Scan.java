@@ -36,7 +36,7 @@ public class Scan extends Activity implements SurfaceHolder.Callback{
     worker.execute(()->{
      try{
       LuminanceSource lum=new PlanarYUVLuminanceSource(frame,best.width,best.height,0,0,best.width,best.height,false);
-      String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(lum))).getText();
+      String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(lum)),Collections.singletonMap(DecodeHintType.TRY_HARDER,true)).getText();
       if(text.startsWith("PR1.")&&text.length()<8192){
        runOnUiThread(()->{setResult(RESULT_OK,new Intent().putExtra("code",text));finish();});return;
       }

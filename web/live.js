@@ -993,7 +993,7 @@ $('meshTest').onclick=async()=>{
  finally{meshBusy=false;drawMesh(state)}
 }
 
-let syncInfo=null,syncWorking=false,inviteTimer
+let syncInfo=null,syncWorking=false,inviteTimer,invitePending
 const syncButton=(action,label,attrs='')=>'<button data-sync="'+action+'" '+attrs+'>'+label+'</button>'
 function configPreview(c){
  if(!c)return ''
@@ -1037,11 +1037,14 @@ function drawDevices(d){
  (d.ID?'<p>本机指纹 · <code>'+esc(d.ID.slice(0,16))+'</code></p>':'')+
  (d.Replicas?.length?'<p>只读副本 · '+esc(d.Replicas.join(' · '))+'</p>':'')+
  '<p>'+esc(d.Message||'请在管理设备上生成一次性配对码')+'</p>')
- patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?(d.SupportsBackupRefresh?syncButton('refreshBackups','同步备用端口'):'')+syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加设备','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
+ patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?(d.SupportsBackupRefresh?syncButton('refreshBackups','同步备用端口'):'')+syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加新设备 · 显示二维码','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
  let html=''
  if(d.Conflict)html+='<section><h3>选择保留的版本</h3>'+configPreview(d.Preview)+'<div class="tools">'+syncButton('download','使用共享版本')+(d.Writer?syncButton('push','发布本机版本'):'')+'</div></section>'
  const devices=(d.Devices||[]).sort((a,b)=>Number(b.Pending)-Number(a.Pending)||a.ID.localeCompare(b.ID))
- if(devices.some(x=>x.Pending))hideInvitation()
+ if(invitePending&&(!admin||devices.some(x=>x.Pending&&!invitePending.has(x.ID+':'+x.Until)))){
+  hideInvitation()
+  if(admin)$('syncFeedback').textContent='已收到新申请，请在「设备与申请」中核对该申请的指纹与手机的「本机指纹」，一致后再批准。'
+ }
  if(admin){
  html+='<section><h3>设备与申请</h3>'+(devices.map(x=>{
  const seen=d.LastSeen?.[x.ID]
@@ -1058,11 +1061,33 @@ function drawDevices(d){
  patchHTML($('syncRecords'),html)
 }
 function hideInvitation(){
- clearTimeout(inviteTimer);$('inviteBox').hidden=true;$('inviteQR').removeAttribute('src');$('inviteText').value=''
+ clearInterval(inviteTimer);invitePending=null;$('inviteBox').hidden=true;$('inviteQR').removeAttribute('src');$('inviteText').value=''
+}
+function showInvitation(result,devices,expires){
+ hideInvitation()
+ invitePending=new Set(devices.filter(x=>x.Pending).map(x=>x.ID+':'+x.Until))
+ $('inviteQR').src='data:image/png;base64,'+result.qr
+ $('inviteText').value=result.code
+ $('inviteBox').querySelector('details').open=false
+ $('inviteBox').hidden=false
+ const tick=()=>{
+  const left=Math.ceil((expires-Date.now())/1000)
+  if(left<=0){hideInvitation();$('syncFeedback').textContent='配对码已过期，请重新添加新设备。';return}
+  $('inviteTime').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0')
+ }
+ inviteTimer=setInterval(tick,1000)
+ tick()
+ $('inviteBox').scrollIntoView({block:'nearest'})
 }
 $('hideInvite').onclick=hideInvitation
 $('scanPair').onclick=()=>location.href='portrelay://scan'
-window.receivePairCode=code=>{$('pairToken').value=code;$('syncFeedback').textContent='已扫描，请选择同步方向并申请配对'}
+window.receivePairCode=code=>{
+ if($('joinBox').hidden||!/^PR1\.[A-Za-z0-9_-]+$/.test(code))return
+ $('pairToken').value=code
+ $('scanStatus').textContent='已扫描，请确认同步方向后点击「申请配对」。'
+ $('joinBox').scrollIntoView({block:'nearest'})
+}
+$('pairToken').oninput=()=>{$('scanStatus').textContent=''}
 function editName(action,id){
  const alias=action==='alias',editor=$('deviceEditor'),input=$('deviceInput')
  const device=alias?syncInfo.Devices.find(x=>x.ID===id):syncInfo
@@ -1105,6 +1130,7 @@ $('devices').onclick=async e=>{
  if(action==='join'||action==='setup')x.Name=$('deviceName').value
  if(action==='setup')x.Host=$('syncHost').value
  if(action==='join'){x.Code=$('pairToken').value.trim();x.Direction=$('pairDirection').value}
+ const pending=syncInfo?.Devices||[],expires=Date.now()+300000
  const proposal=syncInfo?.Devices?.find(d=>d.ID===id)?.Proposal
  const warnings={approve:'请核对两端显示的指纹。'+(proposal?'批准后将用该设备提交的配置替换共享配置并同步到其他设备。':'')+(writer?'允许此设备后续自动发布配置。':'后续只允许此设备下载配置。'),revoke:'拒绝或撤销此设备的后续访问？已建立的业务连接不会被切断。',setup:'将本机配置发布到所选节点，并将其他托管节点设为只读副本？',push:'使用本机版本覆盖当前共享配置？',download:'用共享配置替换本机的未发布更改？',rollback:'恢复为 v'+version+' 并发布为新版本？'}
  if(warnings[action]&&!confirm(warnings[action]))return
@@ -1124,8 +1150,8 @@ $('devices').onclick=async e=>{
  const resp=await fetch('/api/sync',{method:'POST',headers:{'Content-Type':'application/json','X-PortRelay':'save'},body:JSON.stringify(x)})
  if(!resp.ok)throw Error(await resp.text())
  const result=await resp.json()
- if(result?.qr){hideInvitation();$('inviteBox').hidden=false;$('inviteQR').src='data:image/png;base64,'+result.qr;$('inviteText').value=result.code;inviteTimer=setTimeout(hideInvitation,300000)}
- if(action==='join')$('pairToken').value=''
+ if(result?.qr)showInvitation(result,pending,expires)
+ if(action==='join'){$('pairToken').value='';$('scanStatus').textContent=''}
  $('syncFeedback').textContent=action==='refreshBackups'?'已更新配置中心的备用端口，副本将在连接后同步':''
  }catch(err){$('syncFeedback').textContent=err.message}
  finally{b.disabled=false;syncWorking=false;syncInfo=null;const r=await fetch('/api/sync');if(r.ok)drawDevices(await r.json())}

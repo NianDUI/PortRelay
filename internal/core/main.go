@@ -451,7 +451,14 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 		remote, label, err := c.dialDirect(ctx, r, directTimeout)
 		if err == nil {
 			defer remote.Close()
-			r.directState.Store(&directHealth{})
+			if r.Policy.Direct != "only" && len(r.pools) > 0 {
+				watch := &directReply{Conn: remote, route: r, previous: health, ctx: ctx,
+					wait: max(3*time.Second, 2*directTimeout), retry: retryAfter}
+				defer watch.stop()
+				remote = watch
+			} else {
+				r.directState.Store(&directHealth{})
+			}
 			log.Printf("%s %s %s", name, label, remote.RemoteAddr())
 			r.pipe(ctx, local, remote, label, nil)
 			return

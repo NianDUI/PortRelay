@@ -2,7 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/binary"
+	"log"
 	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -89,4 +93,84 @@ func (r *routeState) failDirect(previous *directHealth, now time.Time, interval 
 		}
 	}
 	return r.directState.CompareAndSwap(previous, next) && !next.retryAt.IsZero()
+}
+
+// Watch only the first TLS ClientHello record. Arbitrary TCP uploads may never
+// receive a reply. A timeout changes future routing without replaying any data.
+type directReply struct {
+	net.Conn
+	route       *routeState
+	previous    *directHealth
+	ctx         context.Context
+	wait, retry time.Duration
+	// Only the upload goroutine assembles the header.
+	header [6]byte
+	sent   int
+	done   atomic.Bool
+	mu     sync.Mutex
+	timer  *time.Timer
+}
+
+func (d *directReply) CloseWrite() error {
+	return d.Conn.(interface{ CloseWrite() error }).CloseWrite()
+}
+
+func (d *directReply) stop() {
+	d.done.Store(true)
+	d.mu.Lock()
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.mu.Unlock()
+}
+
+func (d *directReply) Read(b []byte) (int, error) {
+	n, err := d.Conn.Read(b)
+	if n > 0 && !d.done.Load() {
+		d.stop()
+		d.route.directState.CompareAndSwap(d.previous, &directHealth{})
+	}
+	return n, err
+}
+
+func (d *directReply) Write(b []byte) (int, error) {
+	n, err := d.Conn.Write(b)
+	if d.done.Load() || d.sent < 0 || n == 0 {
+		return n, err
+	}
+	if d.sent < len(d.header) {
+		copy(d.header[d.sent:], b[:n])
+	}
+	d.sent += n
+	if d.sent < len(d.header) {
+		return n, err
+	}
+	size := int(binary.BigEndian.Uint16(d.header[3:5]))
+	if d.header[0] != 22 || d.header[1] != 3 || d.header[2] > 3 || d.header[5] != 1 || size < 4 || size > 16384 {
+		d.sent = -1
+		d.route.directState.CompareAndSwap(d.previous, &directHealth{})
+		return n, err
+	}
+	if d.sent < size+5 {
+		return n, err
+	}
+	d.sent = -1
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.done.Load() {
+		d.timer = time.AfterFunc(d.wait, func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.done.Load() || d.ctx.Err() != nil {
+				return
+			}
+			now := time.Now()
+			next := &directHealth{failedAt: now, retryAt: now.Add(d.retry)}
+			if d.route.directState.CompareAndSwap(d.previous, next) {
+				d.previous = next
+				log.Printf("%s 直连 %s 发出 TLS ClientHello 后 %s 无下行，新连接在 %s 内优先中转", d.route.Name, d.RemoteAddr(), d.wait, d.retry)
+			}
+		})
+	}
+	return n, err
 }

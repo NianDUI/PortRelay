@@ -84,12 +84,13 @@
   </form>
  </dialog>
  <section><div id="syncHead"></div><div id="syncOps" class="tools"></div><p id="syncFeedback" role="status"></p>
- <div id="inviteBox" hidden><img id="inviteQR" alt="一次性配对码"><div><h3>在新设备上扫描</h3><p>5 分钟内有效，仅限一次。请在两台设备上核对指纹后再批准。</p><details><summary>查看文本配对码</summary><textarea readonly id="inviteText"></textarea></details><button id="hideInvite">收起</button></div></div></section>
+ <div id="inviteBox" hidden><img id="inviteQR" alt="一次性配对码"><div><h3>用手机扫描二维码</h3><p>在安卓 PortRelay 中打开「设备同步」，点击「扫描二维码」，选择同步方向后申请配对。</p><p>剩余 <b id="inviteTime"></b> · 仅限一次</p><p>收到申请后，请对照手机的「本机指纹」和电脑上该申请的「指纹」，16 位字符一致再批准。</p><details><summary>查看文本配对码</summary><textarea readonly id="inviteText"></textarea></details><button id="hideInvite">收起</button></div></div></section>
  <section id="joinBox" hidden><h3>加入已有设备组</h3>
+ <button id="scanPair" hidden>扫描二维码</button><p id="scanStatus" role="status"></p>
  <div class="grid"><label>本机名称<input id="deviceName" maxlength="40"></label><label>首次同步方向<select id="pairDirection"><option value="download">共享配置 → 本机</option><option value="upload">本机配置 → 提交给管理设备</option></select></label></div>
  <textarea id="pairToken" placeholder="粘贴管理设备生成的 PR1 配对码"></textarea>
  <p>上传会在管理设备批准后发布到整个设备组。下载会替换本机共享设置，保留网卡、管理地址和本机端口覆盖。首次同步前会保存本机备份。</p>
- <div class="tools"><button id="scanPair" hidden>扫描二维码</button><button class="primary" data-sync="join">申请配对</button></div>
+ <div class="tools"><button class="primary" data-sync="join">申请配对</button></div>
  <details id="newCenter"><summary>用现有管理身份初始化配置中心</summary><select id="syncHost"></select><button data-sync="setup">初始化并发布</button></details></section>
  <section id="updates" hidden><div class="row"><h3 id="webVersionHeading">页面与策略</h3><div class="tools"><button id="checkWeb">检查并刷新页面</button><button id="resetWeb">恢复内置页面</button></div></div><p id="webStatus" role="status">打开时自动检查，页面更新无需安装应用</p><div class="row"><h3>应用与核心</h3><button id="checkRelease">检查更新</button></div><div id="autoCoreRow" hidden><div class="row"><span>本机空闲时自动更新核心</span><button id="autoCoreToggle" role="switch" aria-checked="false" data-sync="autoCore">关闭</button></div><p id="autoCoreStatus" class="deviceMeta"></p></div><div id="releaseStatus" role="status" style="white-space:pre-line"></div><div class="tools"><button id="upgradeCore" hidden>切换核心</button><button id="rollbackCore" hidden>切回上一核心</button><button id="rollbackRules" hidden>切回上一策略</button><button id="getRelease" hidden>下载并校验</button><a id="openRelease" hidden>打开安装包</a></div></section>
  <section id="remotePermissions" hidden>
