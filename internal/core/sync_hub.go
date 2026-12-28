@@ -91,6 +91,7 @@ type mirrorBuild struct {
 }
 
 type syncResp struct {
+	SupportsSetWriter      bool                   `json:",omitempty"`
 	MirrorBuilds           map[string]mirrorBuild `json:",omitempty"`
 	SupportsBackupRefresh  bool                   `json:",omitempty"`
 	Linked                 bool                   `json:",omitempty"`
@@ -637,6 +638,13 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 				d.Alias = value
 			}
 			next.Devices[target] = d
+		case "setWriter":
+			d, ok := next.Devices[q.ID]
+			if !owner || !ok || d.Pending {
+				return out, denied
+			}
+			d.Writer = q.Writer
+			next.Devices[q.ID] = d
 		case "approve", "revoke":
 			d, ok := next.Devices[q.ID]
 			if !ok {
@@ -732,6 +740,7 @@ func (h *syncHub) handle(raw []byte, q syncReq) (syncResp, error) {
 	}
 	out.Sequence = h.data.Sequence
 	out.SupportsBackupRefresh = owner && h.primary()
+	out.SupportsSetWriter = owner && h.primary()
 	out.Nodes = h.data.Nodes
 	v := h.data.current()
 	if v.Version > 0 {

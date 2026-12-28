@@ -21,7 +21,10 @@ import (
 	"time"
 )
 
+const localOnlyMessage = "本机改动不会上传，共享配置也不会覆盖本机"
+
 type localSync struct {
+	LocalOnly   bool   `json:",omitempty"`
 	AutoCore    bool   `json:",omitempty"`
 	RemoteLevel string `json:",omitempty"`
 	Nodes       []syncNode
@@ -30,7 +33,40 @@ type localSync struct {
 	Pending     bool
 	Name        string
 }
+
+// Older cores retry offline edits automatically. Keep the pairing out of their
+// Nodes field until the user explicitly resumes with the shared configuration.
+func (s localSync) MarshalJSON() ([]byte, error) {
+	type plain localSync
+	if !s.LocalOnly {
+		return json.Marshal(plain(s))
+	}
+	nodes := s.Nodes
+	s.Nodes = nil
+	return json.Marshal(struct {
+		plain
+		LocalOnlyNodes []syncNode
+	}{plain(s), nodes})
+}
+
+func (s *localSync) UnmarshalJSON(data []byte) error {
+	type plain localSync
+	var disk struct {
+		plain
+		LocalOnlyNodes []syncNode
+	}
+	if err := json.Unmarshal(data, &disk); err != nil {
+		return err
+	}
+	*s = localSync(disk.plain)
+	if s.LocalOnly && len(disk.LocalOnlyNodes) > 0 {
+		s.Nodes = disk.LocalOnlyNodes
+	}
+	return nil
+}
+
 type syncView struct {
+	SupportsLocalOnly, LocalOnly, SupportsSetWriter    bool
 	WebVersion                                         string
 	RulesVersion                                       int
 	SupportsAutoCore, AutoCore                         bool
@@ -101,8 +137,12 @@ func newSyncAgent(m *manager) *syncAgent {
 	a.background = androidVisibilityPipe()
 	a.remote.level = a.local.RemoteLevel
 	a.view.Name = a.local.Name
+	a.view.LocalOnly = a.local.LocalOnly
 	if a.view.Name == "" {
 		a.view.Name = a.systemName
+	}
+	if a.local.LocalOnly {
+		a.view.Message = localOnlyMessage
 	}
 	if len(a.local.Nodes) > 0 {
 		a.view.Enabled = true
@@ -131,6 +171,7 @@ func (a *syncAgent) status() syncView {
 	v.AppVersion = appVersion()
 	v.CoreVersion = release.CoreVersion
 	v.SupportsDeviceNames = true
+	v.SupportsLocalOnly = true
 	v.SystemName = a.systemName
 	return v
 }
@@ -270,24 +311,31 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 	current := a.current()
 	digest := configDigest(current)
 	remote := configDigest(v.Profile.Config)
-	conflict := digest != remote && digest != a.local.Digest && mode != "download" && a.local.Version > 0
+	// A local-only client keeps its last applied baseline until explicit resume.
+	localOnly := a.local.LocalOnly && mode != "download"
+	conflict := !localOnly && digest != remote && digest != a.local.Digest && mode != "download" && a.local.Version > 0
 	if mode == "published" && digest != remote {
 		conflict = true
 	}
-	if !conflict {
+	if !localOnly && !conflict {
+		if len(reply.Nodes) == 0 {
+			return fmt.Errorf("配置中心地址无效")
+		}
+		if a.local.LocalOnly && digest != remote {
+			if e := save(filepath.Join(a.dir, "client.before-resume.json"), current); e != nil {
+				return e
+			}
+		}
 		if digest != remote || a.local.Pending || mode == "download" {
 			if e := a.install(v.Profile, digest, reply.Owner); e != nil {
 				return e
 			}
 		}
-		next := localSync{RemoteLevel: a.local.RemoteLevel, Nodes: reply.Nodes, Version: v.Version, Digest: remote, Name: a.local.Name}
-		if len(next.Nodes) == 0 {
-			return fmt.Errorf("配置中心地址无效")
-		}
+		next := localSync{AutoCore: a.local.AutoCore, RemoteLevel: a.local.RemoteLevel, Nodes: reply.Nodes, Version: v.Version, Digest: remote, Name: a.local.Name}
 		if reply.Owner || a.local.Pending || len(a.local.Nodes) == 0 || !bytes.Equal(a.local.Nodes[0].Cert, next.Nodes[0].Cert) {
 			next.RemoteLevel = ""
 		}
-		if next.RemoteLevel != a.local.RemoteLevel || next.Version != a.local.Version || a.local.Pending || a.local.Digest != remote || !sameNodes(next.Nodes, a.local.Nodes) {
+		if a.local.LocalOnly || next.RemoteLevel != a.local.RemoteLevel || next.Version != a.local.Version || a.local.Pending || a.local.Digest != remote || !sameNodes(next.Nodes, a.local.Nodes) {
 			if e := save(a.file, next); e != nil {
 				return e
 			}
@@ -305,10 +353,15 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 	if !replica {
 		a.seq = reply.Sequence
 	}
-	a.mergePaths(reply.Paths)
+	if !localOnly {
+		a.mergePaths(reply.Paths)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	msg := "已同步"
+	if localOnly {
+		msg = localOnlyMessage
+	}
 	if replica {
 		msg = "主节点离线 · 只读副本"
 	}
@@ -316,6 +369,8 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 		msg = "本地和共享配置存在差异，请选择保留的版本"
 	}
 	a.view = syncView{SupportsBackupRefresh: reply.SupportsBackupRefresh, Enabled: true, Owner: reply.Owner, Writer: reply.Writer, Conflict: conflict, ID: a.view.ID, Name: a.local.Name, Hub: a.local.Nodes[0].Host, Version: a.local.Version, Remote: v.Version, Message: msg, Last: time.Now().Unix(), Offline: replica, Devices: reply.Devices, History: reply.History, LastSeen: reply.LastSeen}
+	a.view.SupportsSetWriter = reply.SupportsSetWriter
+	a.view.LocalOnly = localOnly
 	if conflict {
 		a.view.Preview = &v.Profile.Config
 	}
@@ -500,9 +555,35 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	if len(a.local.Nodes) == 0 {
 		return nil, fmt.Errorf("尚未配对")
 	}
+	if a.local.LocalOnly {
+		switch x.Action {
+		case "push", "download", "previewNodes", "refreshNodes", "previewBackups", "refreshBackups":
+			return nil, fmt.Errorf("仅本机配置已开启，请先恢复同步")
+		}
+	}
 	q := syncReq{Op: x.Action, ID: x.ID, Base: x.Base, Version: x.Version, Writer: x.Writer}
 	mode := ""
 	switch x.Action {
+	case "localOnly":
+		if a.local.Pending || a.local.Version == 0 {
+			return nil, fmt.Errorf("请先完成首次配对同步")
+		}
+		next := a.local
+		next.LocalOnly = true
+		if err := save(a.file, next); err != nil {
+			return nil, err
+		}
+		a.local = next
+		a.mu.Lock()
+		a.view.LocalOnly, a.view.Conflict, a.view.Preview = true, false, nil
+		a.view.Message = localOnlyMessage
+		a.mu.Unlock()
+		return nil, nil
+	case "resumeSync":
+		if !a.local.LocalOnly || x.Base <= 0 {
+			return nil, fmt.Errorf("请先检查共享版本")
+		}
+		q.Op, mode = "pull", "download"
 	case "lanPolicy", "lanEnroll", "lanGrant", "lanDeny":
 		q.Rule = x.Rule
 		return a.lanPolicyCommand(ctx, q)
@@ -510,33 +591,39 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 		return a.refreshNodes(ctx, x)
 	case "lanAllocate", "lanRelease", "lanPublish", "lanWithdraw", "lanDiscover":
 		return a.lanDiscovery(ctx, q)
-	case "rename", "alias":
+	case "rename", "alias", "setWriter":
 		view := a.status()
-		alias := x.Action == "alias"
-		if a.local.Pending || alias && (!view.Owner || x.ID == "") {
+		member := x.Action != "rename"
+		if a.local.Pending || member && (!view.Owner || x.ID == "") {
 			return nil, fmt.Errorf("设备尚未批准或无管理权限")
 		}
-		name, err := deviceLabel(x.Name, alias)
-		if err != nil {
-			return nil, err
+		if x.Action == "setWriter" {
+			if !view.SupportsSetWriter || view.Offline {
+				return nil, fmt.Errorf("请先连接支持修改权限的主节点")
+			}
+		} else {
+			name, err := deviceLabel(x.Name, member)
+			if err != nil {
+				return nil, err
+			}
+			q.Name = name
 		}
-		if !alias {
+		if !member {
 			if !view.Owner {
-				if _, err = exchange(ctx, a.local.Nodes[0], a.cert, syncReq{Op: "rename", Name: name}); err != nil {
+				if _, err := exchange(ctx, a.local.Nodes[0], a.cert, syncReq{Op: "rename", Name: q.Name}); err != nil {
 					return nil, err
 				}
 			}
 			next := a.local
-			next.Name = name
-			if err = save(a.file, next); err != nil {
+			next.Name = q.Name
+			if err := save(a.file, next); err != nil {
 				return nil, err
 			}
 			a.local = next
 			a.mu.Lock()
-			a.view.Name = name
+			a.view.Name = q.Name
 			a.mu.Unlock()
 		} else {
-			q.Name = name
 			reply, err := exchange(ctx, a.local.Nodes[0], a.cert, q)
 			if err != nil {
 				return nil, err
@@ -562,7 +649,8 @@ func (a *syncAgent) action(ctx context.Context, x syncAction) (map[string]string
 	if e != nil {
 		return nil, e
 	}
-	if x.Action == "download" && (res.Current == nil || x.Base != res.Current.Version) {
+	if mode == "download" && (res.Current == nil || x.Base != res.Current.Version) {
+		a.seq = 0
 		return nil, fmt.Errorf("远端已更新，请重新确认")
 	}
 	if e = a.record(res, mode, false); e != nil {
@@ -653,7 +741,7 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 	current := a.current()
 	q := syncReq{Op: "pull"}
 	if !a.local.Pending && a.seq != 0 {
-		if configDigest(current) != a.local.Digest && !view.Conflict {
+		if !a.local.LocalOnly && configDigest(current) != a.local.Digest && !view.Conflict {
 			if view.Writer {
 				p := a.profile(current)
 				q = syncReq{Op: "push", Base: a.local.Version, Profile: &p}
@@ -715,12 +803,15 @@ func (a *syncAgent) step(ctx context.Context) time.Duration {
 			a.view.Last = time.Now().Unix()
 			a.view.Offline = false
 			a.view.Message = "已同步"
+			if a.local.LocalOnly {
+				a.view.Message = localOnlyMessage
+			}
 		}
 		a.mu.Unlock()
 		return 0
 	}
 	// A saved offline edit can be retried if the primary still has our exact baseline.
-	if q.Op == "pull" && res.Writer && res.Current != nil && a.local.Version > 0 && res.Current.Version == a.local.Version && configDigest(res.Current.Profile.Config) == a.local.Digest && configDigest(a.current()) != a.local.Digest && !view.Conflict {
+	if q.Op == "pull" && !a.local.LocalOnly && res.Writer && res.Current != nil && a.local.Version > 0 && res.Current.Version == a.local.Version && configDigest(res.Current.Profile.Config) == a.local.Digest && configDigest(a.current()) != a.local.Digest && !view.Conflict {
 		a.seq = res.Sequence
 		a.mu.Lock()
 		a.view.Writer = true
@@ -875,7 +966,7 @@ func (a *syncAgent) shareMeasurements(name string, rows []topologyRow) {
 		return
 	}
 	defer a.beginCommand()()
-	if len(a.local.Nodes) == 0 {
+	if len(a.local.Nodes) == 0 || a.local.LocalOnly {
 		return
 	}
 	paths := map[string][]pathStat{}

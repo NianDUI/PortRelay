@@ -1029,15 +1029,17 @@ function drawDevices(d){
  const nodes=(state.config.relays||[]).filter(n=>n.control&&!n.disabled)
  $('newCenter').hidden=!nodes.length
  patchHTML($('syncHost'),nodes.map(n=>'<option>'+esc(n.host)+'</option>').join(''))
- const title=d.Pending?'等待确认':!d.Enabled?'尚未配对':d.Conflict?'版本冲突':d.Offline?'离线或副本模式':'同步已启用'
- const role=admin?'管理设备':d.Writer?'可编辑':'只读'
+ const title=d.Pending?'等待确认':!d.Enabled?'尚未配对':d.LocalOnly?'仅本机配置':d.Conflict?'版本冲突':d.Offline?'离线或副本模式':'同步已启用'
+ const role=admin?'管理设备':d.Writer?'双向同步':'只读'
  patchHTML($('syncHead'),'<div class="row"><h3>'+esc(d.Name)+'</h3>'+chip(title,d.Offline||d.Conflict?'bad':paired?'good':'')+'</div>'+
  (d.SupportsDeviceNames?deviceDetails(d)+(paired?'<p>最近同步 · '+deviceDate(d.Last)+'</p>':''):'')+
  (d.Enabled?'<p>'+esc(d.Hub)+' · '+(d.Pending?'申请中':role+' · 本机 v'+d.Version+' / 共享 v'+d.Remote)+'</p>':'')+
  (d.ID?'<p>本机指纹 · <code>'+esc(d.ID.slice(0,16))+'</code></p>':'')+
  (d.Replicas?.length?'<p>只读副本 · '+esc(d.Replicas.join(' · '))+'</p>':'')+
  '<p>'+esc(d.Message||'请在管理设备上生成一次性配对码')+'</p>')
- patchHTML($('syncOps'),(paired?syncButton('pull','立即同步')+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.Offline&&!d.Conflict?(d.SupportsBackupRefresh?syncButton('refreshBackups','同步备用端口'):'')+syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加新设备 · 显示二维码','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
+ const configOps=d.LocalOnly?syncButton('resumeSync','恢复同步',d.Remote?'':'disabled'):
+  syncButton('pull','立即同步')+(d.SupportsLocalOnly&&d.Version?syncButton('localOnly','仅本机配置'):'')
+ patchHTML($('syncOps'),(paired?configOps+(d.SupportsDeviceNames?syncButton('rename','修改本机名称'):''):'')+(admin&&!d.LocalOnly&&!d.Offline&&!d.Conflict?(d.SupportsBackupRefresh?syncButton('refreshBackups','同步备用端口'):'')+syncButton('refreshNodes','更新节点名单'):'')+(admin?syncButton('invite','添加新设备 · 显示二维码','class="primary"'):'')+(d.Pending?syncButton('cancel','取消本机等待'):''))
  let html=''
  if(d.Conflict)html+='<section><h3>选择保留的版本</h3>'+configPreview(d.Preview)+'<div class="tools">'+syncButton('download','使用共享版本')+(d.Writer?syncButton('push','发布本机版本'):'')+'</div></section>'
  const devices=(d.Devices||[]).sort((a,b)=>Number(b.Pending)-Number(a.Pending)||a.ID.localeCompare(b.ID))
@@ -1048,13 +1050,14 @@ function drawDevices(d){
  if(admin){
  html+='<section><h3>设备与申请</h3>'+(devices.map(x=>{
  const seen=d.LastSeen?.[x.ID]
- const status=x.Pending?(x.Proposal?'申请上传并发布':'申请下载'):(x.Writer?'可编辑':'只读')
+ const status=x.Pending?(x.Proposal?'申请上传并发布':'申请下载'):(x.Writer?'双向同步':'只读')
  const args='data-id="'+esc(x.ID)+'"'
  const online=!seen||d.Offline?'状态未知':Date.now()/1000-seen<120?'在线':'离线'
  const alias=x.Alias?'<p>设备名称 · '+esc(x.Name)+'</p>':''
  const details=deviceDetails(x)+'<p>最近在线 · '+deviceDate(seen)+'<br>最近同步 · '+deviceDate(x.LastSync)+'</p>'
+ const permission=d.SupportsSetWriter&&!d.Offline&&!x.Pending?syncButton('setWriter',x.Writer?'改为只读':'改为双向同步',args+(x.Writer?'':' data-writer="1"')):''
  const edit=d.SupportsDeviceNames&&!x.Pending?syncButton('alias',x.Alias?'修改备注':'设置备注',args):''
- return '<div class="deviceLine"><div class="row"><b>'+esc(x.Alias||x.Name||x.OS)+'</b><div class="deviceBadges">'+(!x.Pending?chip(online,online==='在线'?'good':''):'')+chip(status,x.Pending?'blue':'good')+'</div></div>'+alias+details+'<p>指纹 · <code>'+esc(x.ID.slice(0,16))+'</code></p>'+configPreview(x.Proposal)+'<div class="tools">'+edit+(!x.Pending?syncButton('remoteView','运行状态',args):'')+(x.Pending?syncButton('approve','批准 · 后续只读',args)+syncButton('approve','批准 · 双向同步',args+' data-writer="1"'):'')+syncButton('revoke',x.Pending?'拒绝':'撤销授权',args+' class="remove"')+'</div></div>'
+ return '<div class="deviceLine"><div class="row"><b>'+esc(x.Alias||x.Name||x.OS)+'</b><div class="deviceBadges">'+(!x.Pending?chip(online,online==='在线'?'good':''):'')+chip(status,x.Pending?'blue':'good')+'</div></div>'+alias+details+'<p>指纹 · <code>'+esc(x.ID.slice(0,16))+'</code></p>'+configPreview(x.Proposal)+'<div class="tools">'+edit+permission+(!x.Pending?syncButton('remoteView','运行状态',args):'')+(x.Pending?syncButton('approve','批准 · 后续只读',args)+syncButton('approve','批准 · 双向同步',args+' data-writer="1"'):'')+syncButton('revoke',x.Pending?'拒绝':'撤销授权',args+' class="remove"')+'</div></div>'
  }).join('')||'<p>暂无其他设备</p>')+'</section>'
  html+='<section><h3>共享版本</h3>'+(d.History||[]).map(v=>'<div class="row deviceLine"><span>v'+v.Version+' · '+esc(v.Author)+'<p>'+esc(new Date(v.At*1000).toLocaleString())+'</p></span>'+(v.Version===d.Remote?chip('当前版本','good'):syncButton('rollback','恢复','data-version="'+v.Version+'"'))+'</div>').join('')+'</section>'
  }
@@ -1133,6 +1136,13 @@ $('devices').onclick=async e=>{
  const pending=syncInfo?.Devices||[],expires=Date.now()+300000
  const proposal=syncInfo?.Devices?.find(d=>d.ID===id)?.Proposal
  const warnings={approve:'请核对两端显示的指纹。'+(proposal?'批准后将用该设备提交的配置替换共享配置并同步到其他设备。':'')+(writer?'允许此设备后续自动发布配置。':'后续只允许此设备下载配置。'),revoke:'拒绝或撤销此设备的后续访问？已建立的业务连接不会被切断。',setup:'将本机配置发布到所选节点，并将其他托管节点设为只读副本？',push:'使用本机版本覆盖当前共享配置？',download:'用共享配置替换本机的未发布更改？',rollback:'恢复为 v'+version+' 并发布为新版本？'}
+ warnings.localOnly='开启后，本机保存的映射、节点和策略不再上传，也不会被共享配置覆盖。重启后继续生效。确定开启？'
+ warnings.resumeSync='恢复同步将使用共享版本 v'+x.Base+' 替换本机的映射、节点和策略。本机不同的配置会先备份，不会上传。确定恢复？'
+ if(action==='setWriter'){
+  const device=pending.find(d=>d.ID===id)
+  if(!device||device.Pending)return
+  warnings.setWriter='将「'+(device.Alias||device.Name||device.OS)+'」改为'+(writer?'双向同步？该设备可以发布配置给整个设备组。':'只读？该设备仍可下载共享配置，但不能再发布。')
+ }
  if(warnings[action]&&!confirm(warnings[action]))return
  syncWorking=true;$('syncFeedback').textContent='处理中…';b.disabled=true
  try{
@@ -1152,6 +1162,7 @@ $('devices').onclick=async e=>{
  const result=await resp.json()
  if(result?.qr)showInvitation(result,pending,expires)
  if(action==='join'){$('pairToken').value='';$('scanStatus').textContent=''}
+ if(action==='setWriter'){$('syncFeedback').textContent=writer?'已改为双向同步':'已改为只读';return}
  $('syncFeedback').textContent=action==='refreshBackups'?'已更新配置中心的备用端口，副本将在连接后同步':''
  }catch(err){$('syncFeedback').textContent=err.message}
  finally{b.disabled=false;syncWorking=false;syncInfo=null;const r=await fetch('/api/sync');if(r.ok)drawDevices(await r.json())}

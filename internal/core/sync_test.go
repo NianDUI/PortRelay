@@ -72,6 +72,100 @@ func TestDeviceSync(t *testing.T) {
 	for _, n := range setup.Nodes {
 		call(n, adminKey, setup)
 	}
+	t.Run("MemberPermissionsAndLocalOnly", func(t *testing.T) {
+		n, _ := server()
+		initial := call(n, adminKey, syncReq{Op: "setup", Nodes: []syncNode{n}, Profile: &p})
+		owner := newSyncAgent(&manager{ctx: ctx, path: filepath.Join(admin, "client.json"), cfg: cloneConfig(cfg)})
+		must(owner.record(initial, "", false))
+		if !owner.status().SupportsSetWriter {
+			t.Fatal("missing permission capability")
+		}
+		dir := t.TempDir()
+		member := &manager{ctx: ctx, path: filepath.Join(dir, "client.json")}
+		must(member.apply(cloneConfig(cfg), false))
+		win := newSyncAgent(member)
+		must(win.identity(true))
+		id := win.status().ID
+		invite := call(n, adminKey, syncReq{Op: "invite"})
+		call(n, win.cert, syncReq{Op: "pair", Code: invite.Code, Name: "Windows"})
+		change := syncAction{Action: "setWriter", ID: id}
+		if _, err := owner.action(ctx, change); err == nil {
+			t.Fatal("pending device changed")
+		}
+		call(n, adminKey, syncReq{Op: "approve", ID: id, Writer: true})
+		win.local.Pending = true
+		must(win.record(call(n, win.cert, syncReq{Op: "pull"}), "", false))
+		_, err := owner.action(ctx, change)
+		must(err)
+		win.step(ctx)
+		if win.status().Writer || owner.status().Devices[0].Writer {
+			t.Fatal("downgrade not applied")
+		}
+		for _, req := range []syncReq{{Op: "setWriter", ID: id, Writer: true}, {Op: "push", Profile: &p, Base: 1}} {
+			if _, err := exchange(ctx, n, win.cert, req); err == nil {
+				t.Fatal("read-only device allowed", req.Op)
+			}
+		}
+		change.Writer = true
+		_, err = owner.action(ctx, change)
+		must(err)
+		win.step(ctx)
+		if !win.status().Writer || win.status().ID != id || win.status().Version != 1 {
+			t.Fatal("permission changed identity or revision")
+		}
+		_, err = win.action(ctx, syncAction{Action: "localOnly"})
+		must(err)
+		legacyPaired := func() bool {
+			raw, err := os.ReadFile(win.file)
+			must(err)
+			var legacy struct{ Nodes []syncNode }
+			must(json.Unmarshal(raw, &legacy))
+			return len(legacy.Nodes) > 0
+		}
+		if legacyPaired() {
+			t.Fatal("older core could upload local-only edits after rollback")
+		}
+		edited := win.current()
+		edited.Routes[0].Name = "windows-only"
+		must(member.apply(edited, true))
+		win = newSyncAgent(member)
+		win.step(ctx)
+		if !win.status().LocalOnly || !win.status().Writer || win.status().Conflict {
+			t.Fatal("lost local mode on restart")
+		}
+		for _, op := range []string{"push", "download", "refreshNodes"} {
+			if _, err := win.action(ctx, syncAction{Action: op, Base: 1}); err == nil {
+				t.Fatal("local mode accepted", op)
+			}
+		}
+		// A non-config event wakes the long poll without changing the shared version.
+		call(n, adminKey, syncReq{Op: "alias", ID: id, Name: "Office"})
+		win.step(ctx)
+		check := call(n, adminKey, syncReq{Op: "pull"})
+		if check.Current.Version != 1 || check.Devices[0].Alias != "Office" {
+			t.Fatal("local edit escaped")
+		}
+		shared := profile{Config: sharedConfig(cfg), Pins: p.Pins}
+		shared.Config.Routes[0].Name = "shared"
+		call(n, adminKey, syncReq{Op: "push", Profile: &shared, Base: 1})
+		win.step(ctx)
+		if win.status().Remote != 2 || win.status().Version != 1 || win.current().Routes[0].Name != "windows-only" {
+			t.Fatal("local settings replaced")
+		}
+		if _, err = win.action(ctx, syncAction{Action: "resumeSync", Base: 1}); err == nil || !win.status().LocalOnly {
+			t.Fatal("stale resume accepted")
+		}
+		_, err = win.action(ctx, syncAction{Action: "resumeSync", Base: 2})
+		must(err)
+		if !legacyPaired() || newSyncAgent(member).status().LocalOnly || win.current().Routes[0].Name != "shared" {
+			t.Fatal("resume failed")
+		}
+		old, err := os.ReadFile(filepath.Join(dir, "client.before-resume.json"))
+		must(err)
+		if !strings.Contains(string(old), "windows-only") {
+			t.Fatal("backup missing")
+		}
+	})
 	t.Run("ControlBackup", func(t *testing.T) {
 		closed := tcpTestListener(t)
 		n := master
