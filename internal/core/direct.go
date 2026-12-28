@@ -74,11 +74,21 @@ func (c *client) dialDirect(parent context.Context, r *routeState, limit time.Du
 // Only one failure per concurrent wave counts. A successful dial replaces the
 // snapshot, so older timeouts cannot put a recovered route back on cooldown.
 type directHealth struct {
+	retrying          atomic.Bool
 	failedAt, retryAt time.Time
 }
 
 func (h *directHealth) ready(now time.Time) bool {
 	return h == nil || !now.Before(h.retryAt)
+}
+
+// Double only consecutive cooldowns, never shorten a configured long interval.
+func (h *directHealth) backoff(interval time.Duration) time.Duration {
+	if h == nil || h.retryAt.IsZero() {
+		return interval
+	}
+	prior := h.retryAt.Sub(h.failedAt)
+	return max(interval, min(time.Minute, 2*min(prior, time.Minute)))
 }
 
 func (r *routeState) failDirect(previous *directHealth, now time.Time, interval time.Duration) bool {
@@ -89,7 +99,7 @@ func (r *routeState) failDirect(previous *directHealth, now time.Time, interval 
 			last = previous.retryAt
 		}
 		if !last.IsZero() && now.Sub(last) <= interval {
-			next.retryAt = now.Add(interval)
+			next.retryAt = now.Add(previous.backoff(interval))
 		}
 	}
 	return r.directState.CompareAndSwap(previous, next) && !next.retryAt.IsZero()
@@ -165,10 +175,11 @@ func (d *directReply) Write(b []byte) (int, error) {
 				return
 			}
 			now := time.Now()
-			next := &directHealth{failedAt: now, retryAt: now.Add(d.retry)}
+			delay := d.previous.backoff(d.retry)
+			next := &directHealth{failedAt: now, retryAt: now.Add(delay)}
 			if d.route.directState.CompareAndSwap(d.previous, next) {
 				d.previous = next
-				log.Printf("%s 直连 %s 发出 TLS ClientHello 后 %s 无下行，新连接在 %s 内优先中转", d.route.Name, d.RemoteAddr(), d.wait, d.retry)
+				log.Printf("%s 直连 %s 发出 TLS ClientHello 后 %s 无下行，新连接在 %s 内优先中转", d.route.Name, d.RemoteAddr(), d.wait, delay)
 			}
 		})
 	}

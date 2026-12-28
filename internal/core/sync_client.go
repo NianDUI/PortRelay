@@ -311,6 +311,11 @@ func (a *syncAgent) record(reply syncResp, mode string, replica bool) error {
 	current := a.current()
 	digest := configDigest(current)
 	remote := configDigest(v.Profile.Config)
+	// An older replica can discard fields it does not understand. A revision
+	// is immutable, so never reinstall a different payload at the same version.
+	if replica && v.Version == a.local.Version && a.local.Digest != "" && remote != a.local.Digest {
+		return fmt.Errorf("副本同版本配置内容不一致")
+	}
 	// A local-only client keeps its last applied baseline until explicit resume.
 	localOnly := a.local.LocalOnly && mode != "download"
 	conflict := !localOnly && digest != remote && digest != a.local.Digest && mode != "download" && a.local.Version > 0

@@ -27,6 +27,9 @@ import (
 const timeout = 6 * time.Second
 const speedRoute = "\x00portrelay-speed-v1"
 const speedLimit = 8 << 20
+const uploadRoute = "\x00portrelay-upload-v1"
+const uploadBlock = 32 << 10
+const uploadBlocks = 16
 
 type route struct {
 	Compress      bool   `json:"compress,omitempty"`
@@ -297,7 +300,22 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 	if _, err := io.ReadFull(conn, name); err != nil {
 		return
 	}
-	// 零字节开头的保留路由仅用于双向 TLS 内的限量下载测试。
+	// Reserved routes are handled only after mutual TLS authentication.
+	if string(name) == uploadRoute {
+		conn.SetDeadline(time.Now().Add(8 * time.Second))
+		if _, err := conn.Write([]byte{0}); err != nil {
+			return
+		}
+		for i := 1; i <= uploadBlocks; i++ {
+			if _, err := io.CopyN(io.Discard, conn, uploadBlock); err != nil {
+				return
+			}
+			if _, err := conn.Write([]byte{byte(i)}); err != nil {
+				return
+			}
+		}
+		return
+	}
 	if string(name) == speedRoute {
 		if _, err := conn.Write([]byte{0}); err != nil {
 			return
@@ -341,9 +359,10 @@ type routeState struct {
 	udpCursor          atomic.Uint64
 	route
 	directState atomic.Pointer[directHealth]
-	penalty     time.Duration
-	stats       *metrics
-	pools       []*pool
+
+	penalty time.Duration
+	stats   *metrics
+	pools   []*pool
 }
 type client struct {
 	probeBackup               int
@@ -440,7 +459,20 @@ func (c *client) rotate(ctx context.Context, interval time.Duration) {
 func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 	name := r.Name
 	health := r.directState.Load()
-	if r.Policy.Direct != "relay" && (r.Direct != "" || r.Alternate != "") && (r.Policy.Direct == "only" || health.ready(time.Now())) {
+	tryDirect := r.Policy.Direct != "relay" && (r.Direct != "" || r.Alternate != "")
+	retry := tryDirect && r.Policy.Direct != "only" && health != nil && !health.retryAt.IsZero()
+	probe := retry && len(r.pools) > 0
+	if retry {
+		tryDirect = health.ready(time.Now())
+	}
+	if tryDirect && probe {
+		tryDirect = health.retrying.CompareAndSwap(false, true)
+		if tryDirect && health != r.directState.Load() {
+			health.retrying.Store(false)
+			tryDirect = false
+		}
+	}
+	if tryDirect {
 		directTimeout, retryAfter := c.directTimeout, c.retryAfter
 		if r.DirectTimeout != "" {
 			directTimeout, _ = time.ParseDuration(r.DirectTimeout)
@@ -449,6 +481,10 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 			retryAfter, _ = time.ParseDuration(r.RetryAfter)
 		}
 		remote, label, err := c.dialDirect(ctx, r, directTimeout)
+		if probe && err == nil {
+			// Release after publishing the next health state, or on connection close.
+			defer health.retrying.Store(false)
+		}
 		if err == nil {
 			defer remote.Close()
 			if r.Policy.Direct != "only" && len(r.pools) > 0 {
@@ -464,12 +500,18 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 			return
 		}
 		if ctx.Err() != nil {
+			if probe {
+				health.retrying.Store(false)
+			}
 			return
 		}
 		if r.Policy.Direct != "only" && r.failDirect(health, time.Now(), retryAfter) {
-			log.Printf("%s 直连连续失败，%s 后允许重试: %v", name, retryAfter, err)
+			log.Printf("%s 直连连续失败，%s 后允许重试: %v", name, health.backoff(retryAfter), err)
 		} else {
 			log.Printf("%s 本次直连失败: %v", name, err)
+		}
+		if probe {
+			health.retrying.Store(false)
 		}
 	}
 

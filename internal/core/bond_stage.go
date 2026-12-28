@@ -72,8 +72,100 @@ func laneFull(l *bondLane) bool {
 	}
 	return len(l.out) >= bondWindow || float64(l.inFlight) >= window
 }
+
+// Rank before checking the window. A full window alone must not spill an
+// upload onto an extra path. Control frames and exit downloads are independent.
+func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time) *bondLane {
+	if len(lanes) == 1 {
+		return bestLane(lanes, n)
+	}
+	type candidate struct {
+		lane   *bondLane
+		weight float64
+	}
+	var top [8]candidate
+	count, tier := 0, 6
+	limit := p.UploadPaths
+	if limit == 0 {
+		limit = len(top)
+	}
+	for _, l := range lanes {
+		t := l.tier(now)
+		if t < 4 {
+			// Explicit upload preferences outrank download roles. In automatic
+			// single-path mode use fresh upload weights across ordinary roles.
+			if p.UploadPaths == 1 && l.role != roleBackup && !l.preferred && l.measuredUpload {
+				t = 0
+			}
+			if now.Before(l.retryAfter) || l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
+				t = 4
+			}
+		} else {
+			t = 5
+		}
+		if t > tier {
+			continue
+		}
+		if t < tier {
+			count, tier = 0, t
+		}
+		w := max(.05, l.share)
+		if l.ackBytes >= 4*bondBlock {
+			w = min(w, max(.05, l.rate/125000))
+		}
+		w /= max(1, l.rtt.Seconds()/.5)
+		if l.preferred && t < 4 {
+			w *= 3
+		}
+		j := count
+		for j > 0 {
+			a := top[j-1]
+			if a.lane.preferred != l.preferred && t < 4 {
+				if a.lane.preferred {
+					break
+				}
+			} else if a.weight > w || a.weight == w && a.lane.host < l.host {
+				break
+			}
+			if j < limit {
+				top[j] = a
+			}
+			j--
+		}
+		if j < limit {
+			top[j] = candidate{l, w}
+			count = min(count+1, limit)
+		}
+	}
+	var best *bondLane
+	var score float64
+	for _, a := range top[:count] {
+		l := a.lane
+		if laneFull(l) {
+			continue
+		}
+		v := l.finish + float64(n)/a.weight
+		if best == nil || v < score {
+			best, score = l, v
+		}
+	}
+	if best != nil {
+		best.finish = score
+	}
+	return best
+}
+
 func (r *routeState) bondCandidates(primary *pool, peers []*pool, n int) []*pool {
 	rank, _ := r.choose(int64(r.Policy.Threshold) << 20)
+	if node := r.Policy.UploadNode; node != "" && node != "auto" {
+		for i, p := range rank {
+			if p.Host == node {
+				copy(rank[1:i+1], rank[:i])
+				rank[0] = p
+				break
+			}
+		}
+	}
 	allowed := map[*pool]bool{}
 	for _, p := range peers {
 		allowed[p] = true
@@ -393,7 +485,7 @@ func (r *routeState) betterLane(active map[*pool]*bondLane, peers []*pool, retry
 	}
 	var options []option
 	for p := range active {
-		if p.Host == r.Policy.LargeNode {
+		if p.Host == r.Policy.LargeNode || p.Host == r.Policy.UploadNode {
 			continue
 		}
 		u := p.usage(now.Unix())

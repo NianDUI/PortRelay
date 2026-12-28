@@ -35,7 +35,7 @@ type flow struct {
 	bulk                               atomic.Bool
 	boost                              chan struct{}
 	previewAt                          time.Time
-	previewDown                        int64
+	previewUp, previewDown             int64
 	paths                              map[string]*pathView
 	downloadStream                     *downloadReader
 	sideBytes                          atomic.Int64

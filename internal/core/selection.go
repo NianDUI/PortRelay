@@ -111,6 +111,18 @@ func (r *routeState) plan(n int64, udp, dial bool) entryPlan {
 			plan.reason = "加权分流"
 		}
 	}
+	if !udp && r.Policy.Download == "bond" && r.Policy.Mode != "off" && r.Policy.Traffic == "auto" && nodes[0].Type != "tcp" {
+		now := time.Now()
+		predicted := r.stats.uploadUntil.Load() > now.Unix() && r.stats.holdUntil() <= now.Unix()
+		if predicted || !large && (pin == "" || pin == "auto") && r.Policy.UploadNode != "" && r.Policy.UploadNode != "auto" {
+			if r.preferUpload(nodes, now) {
+				plan.reason = "上传首选或剩余上行带宽优先"
+			}
+			if predicted {
+				plan.large = r.Policy.UploadPaths != 1
+			}
+		}
+	}
 	if udp {
 		if dial && r.UDPBalance && len(nodes) > 1 && pin == "auto" {
 			prev := nodes[0]
@@ -126,4 +138,42 @@ func (r *routeState) plan(n int64, udp, dial bool) entryPlan {
 		}
 	}
 	return plan
+}
+
+// Use only fresh upload measurements for automatic promotion. Unknown paths
+// retain their ordinary ordering until a sample becomes available.
+func (r *routeState) preferUpload(nodes []*pool, now time.Time) bool {
+	best, score := -1, 0.
+	for i, p := range nodes {
+		if p.Type == "tcp" || p.BulkRole == roleBackup {
+			continue
+		}
+		u := p.usage(now.Unix())
+		if u.degraded || u.Penalty >= .25 || u.Forced || u.UploadLimit > 0 && u.Up*100 >= u.UploadLimit*float64(defaults.overlay(p.tuning).Spill) {
+			continue
+		}
+		m := r.stats
+		m.Lock()
+		v := m.bondStats[p.Host]
+		blocked := now.Sub(m.failed[p.Host]) < max(r.penalty, time.Minute) || v != nil && (now.Before(v.retryAfter) || v.Slow && now.Unix()-v.LastAck < 15 || v.Error != "" && now.Unix()-v.LastDial < 15)
+		m.Unlock()
+		if blocked {
+			continue
+		}
+		if p.Host == r.Policy.UploadNode {
+			best = i
+			break
+		}
+		w := (u.UploadLimit - u.Up) * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
+		if w > score*1.1 {
+			best, score = i, w
+		}
+	}
+	if best < 0 {
+		return false
+	}
+	first := nodes[best]
+	copy(nodes[1:best+1], nodes[:best])
+	nodes[0] = first
+	return true
 }

@@ -161,37 +161,37 @@ func TestDownloadPrediction(t *testing.T) {
 	p := policy{Traffic: "auto", Threshold: 8, tuning: defaults}
 	m := &metrics{}
 	m.add(99, 190000, false)
-	m.noteDownload(100, 222, false, p)
+	m.noteTraffic(100, 222, false, false, p)
 	if m.hotUntil.Load() != 0 {
 		t.Fatal("weak first burst")
 	}
 	m.add(100, 60000, false)
-	m.noteDownload(100, 222, false, p)
+	m.noteTraffic(100, 222, false, false, p)
 	if m.hotUntil.Load() != 105 {
 		t.Fatal("missing short hold")
 	}
-	m.noteDownload(101, 222, true, p)
-	m.noteDownload(102, 222, false, p)
+	m.noteTraffic(101, 222, true, false, p)
+	m.noteTraffic(102, 222, false, false, p)
 	if m.hotUntil.Load() != 161 {
 		t.Fatal("confirmed hold shortened")
 	}
 	m.add(165, 120000, false)
-	m.noteDownload(165, 222, false, p)
+	m.noteTraffic(165, 222, false, false, p)
 	if m.hotUntil.Load() != 170 {
 		t.Fatal("learned burst ignored")
 	}
 	m.add(402, 120000, false)
-	m.noteDownload(402, 222, false, p)
+	m.noteTraffic(402, 222, false, false, p)
 	if m.hotUntil.Load() != 170 {
 		t.Fatal("expired hint used")
 	}
 	p.Hold = 12
-	m.noteDownload(425, 222, true, p)
+	m.noteTraffic(425, 222, true, false, p)
 	if m.hotUntil.Load() != 437 {
 		t.Fatal("configured hold ignored")
 	}
 	p.Traffic = "small"
-	m.noteDownload(490, 222, true, p)
+	m.noteTraffic(490, 222, true, false, p)
 	if m.hotUntil.Load() != 437 {
 		t.Fatal("fixed small overridden")
 	}

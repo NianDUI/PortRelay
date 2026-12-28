@@ -143,7 +143,7 @@ function scheduling(p,prefix,local=true){
  return '<details class="schedule"><summary>智能流量调度 · '+(modes[p.schedule]||'继承')+'</summary><p>新策略在建连时生效。映射优先于节点，节点优先于全局。留空继承上一级。</p><div class="grid"><label>带宽来源<select data-path="'+prefix+'.schedule">'+(local?'<option value="">继承</option>':'')+options+'</select></label>'+
  Object.entries(thresholds).map(([k,title])=>field(title,prefix+'.'+k,p[k],'number',local?'继承':'必填')).join('')+
  (local?'':field('空闲自动测速 · 小时（-1 关闭）','speedHours',c.speedHours,'number'))+
- (local||!Object.values(state.rows).some(row=>row.supportsAutoTopology)?'':field('本机自动拓扑 · 分钟（-1 关闭）','topologyMinutes',c.topologyMinutes||5,'number'))+'</div><p>手填 Mbps 优先。自动学习结合近 30 天测速和近 6 小时业务峰值，测速满 7 天后逐步降低权重。切换网络或持续降速后可在空闲时提前复测。自动测速仅限未手填带宽的托管节点，每次最多 8 MiB，外部 TCP 需手动测速。</p></details>'
+ (local||!Object.values(state.rows).some(row=>row.supportsAutoTopology)?'':field('本机自动拓扑 · 分钟（-1 关闭）','topologyMinutes',c.topologyMinutes||5,'number'))+'</div><p>手填 Mbps 优先。自动学习结合近 30 天测速和近 6 小时业务峰值，测速满 7 天后逐步降低权重。切换网络或持续降速后可在空闲时提前复测。自动测速仅限未手填带宽的托管节点，每次最多下载 8 MiB、上传 512 KiB，外部 TCP 需手动测速。</p></details>'
 }
 function policy(p,prefix,local=false){
  function select(label,key,choices){
@@ -151,16 +151,17 @@ function policy(p,prefix,local=false){
  return '<label>'+label+'<select data-path="'+prefix+'.'+key+'">'+opts.map(k=>'<option value="'+k+'" '+((p[key]||'')===k?'selected':'')+'>'+(labels[k]||'继承 · '+labels[c.policy[key]||(key==='firstRoute'?'ordered':'auto')])+'</option>').join('')+'</select></label>'
  }
  function pin(label,key){
- const hosts=['auto',...c.relays.filter(n=>n.type!=='tcp'||local&&n.route===c.routes[Number(prefix.split('.')[1])].name).map(n=>n.host)]
+ const hosts=['auto',...c.relays.filter(n=>n.type!=='tcp'||key!=='uploadNode'&&local&&n.route===c.routes[Number(prefix.split('.')[1])].name).map(n=>n.host)]
  if(local)hosts.unshift('')
  return '<label>'+label+'<select data-path="'+prefix+'.'+key+'">'+hosts.map(host=>{
  const off=c.relays.some(n=>n.host===host&&n.disabled)
- const text=host===''?'继承 · '+(c.policy[key]==='auto'?'自动':c.policy[key]):host==='auto'?'自动排序':host
+ const text=host===''?'继承 · '+(!c.policy[key]||c.policy[key]==='auto'?'自动':c.policy[key]):host==='auto'?'自动排序':host
  return '<option value="'+esc(host)+'" '+((p[key]||'')===host?'selected':off?'disabled':'')+'>'+esc(text+(off?' · 已停用':''))+'</option>'
  }).join('')+'</select></label>'
  }
  const bond=Object.values(state.rows).some(row=>row.supportsBond)
- const extra=bond?select('首连接选择','firstRoute',['ordered','weighted'])+field('聚合路径上限 · 2–8',prefix+'.maxPaths',p.maxPaths,'number',local?'继承':'默认 3')+'<details class="wide"><summary>聚合出口证书'+(p.exitCert||c.policy.exitCert?' · 已配置':' · 未配置')+'</summary>'+field('出口公钥证书 · DER Base64',prefix+'.exitCert',p.exitCert,'text',local?'留空继承全局':'部署聚合出口后填写')+'<p>聚合模式由出口保持目标连接，路径断开时通过其他节点重传。仅适用于托管中转。自动模式连续 5 秒未达到大流量门槛时恢复常规调度，保留稳定路径。出口建连失败时回退普通转发。</p></details>':''
+ const upload=Object.values(state.rows).some(row=>row.supportsUpload)?pin('聚合上传首选节点','uploadNode')+field('上传路径上限 · 1–8',prefix+'.uploadPaths',p.uploadPaths,'number',local?'继承 · '+(c.policy.uploadPaths||'跟随聚合上限'):'跟随聚合上限'):''
+ const extra=bond?upload+select('首连接选择','firstRoute',['ordered','weighted'])+field('聚合路径上限 · 2–8',prefix+'.maxPaths',p.maxPaths,'number',local?'继承':'默认 3')+'<details class="wide"><summary>聚合出口证书'+(p.exitCert||c.policy.exitCert?' · 已配置':' · 未配置')+'</summary>'+field('出口公钥证书 · DER Base64',prefix+'.exitCert',p.exitCert,'text',local?'留空继承全局':'部署聚合出口后填写')+'<p>聚合模式由出口保持目标连接，路径断开时通过其他节点重传。仅适用于托管中转。自动模式连续 5 秒未达到大流量门槛时恢复常规调度，保留稳定路径。出口建连失败时回退普通转发。</p></details>':''
  const download=Object.values(state.rows).some(row=>'holdLeft' in row)?
  extra+select('当前连接下载加速','download',bond?['auto','parallel','bond','off']:['auto','parallel','off'])+field('大流量保持上限 · 秒（1–600）',prefix+'.downloadHoldSec',p.downloadHoldSec,'number',local?'继承 · '+(c.policy.downloadHoldSec||60):'默认 60')+
  '<p class="wide">自适应多跳下，托管单跳连接识别到持续下载后，可通过另一节点接收数据。自动模式优先选带宽更高的辅助节点，双路并行会让两条路径同时传输。原连接继续处理上传。</p>':''
@@ -310,7 +311,7 @@ $('content').oninput=e=>{
  if(t.value==='udp'){delete o.compress;if($('compressField'))$('compressField').querySelector('input').checked=false}
  if(t.value==='tcp'){delete o.datagram;delete o.udpBalance;$('udpIdleField').querySelectorAll('input[type=checkbox]').forEach(el=>el.checked=false)}
  }
- if((key==='maxHops'||key==='maxPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
+ if((key==='maxHops'||key==='maxPaths'||key==='uploadPaths'||key==='downloadHoldSec'||key==='thresholdMiB'||Object.hasOwn(thresholds,key))&&t.value===''&&path.length>1)delete o[key]
  else o[key]=t.type==='checkbox'?key==='disabled'?!t.checked:t.checked:t.type==='number'?Number(t.value):t.value
  changed()
 }

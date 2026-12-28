@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,11 +16,13 @@ import (
 )
 
 type measurement struct {
-	Method   string  `json:"method,omitempty"`
-	Estimate float64 `json:"estimate,omitempty"`
-	FirstMS  int64   `json:"firstMS,omitempty"`
-	Mbps     float64 `json:"mbps"`
-	At       int64   `json:"at"`
+	UploadMbps float64 `json:"uploadMbps,omitempty"`
+	UploadAt   int64   `json:"uploadAt,omitempty"`
+	Method     string  `json:"method,omitempty"`
+	Estimate   float64 `json:"estimate,omitempty"`
+	FirstMS    int64   `json:"firstMS,omitempty"`
+	Mbps       float64 `json:"mbps"`
+	At         int64   `json:"at"`
 }
 
 const speedDay = 24 * 60 * 60
@@ -56,6 +59,7 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
+	UploadLimit  float64                    `json:"uploadLimit,omitempty"`
 	SampleWeight float64                    `json:"sampleWeight"`
 	Transports   map[string]transportSample `json:"transports,omitempty"`
 	Peak         float64                    `json:"peak,omitempty"`
@@ -107,6 +111,12 @@ func (p *pool) usage(now int64) utilization {
 	defer b.Unlock()
 	u.Transports = maps.Clone(b.transports)
 	u.measurement = b.sample
+	if p.Mbps > 0 {
+		u.UploadLimit = float64(p.Mbps)
+	} else if b.sample.UploadMbps > 0 {
+		upload := measurement{At: b.sample.UploadAt, Mbps: b.sample.UploadMbps}
+		u.UploadLimit = upload.Mbps * upload.weight(now)
+	}
 	u.SampleWeight = b.sample.weight(now)
 	if b.peakAt > 0 && now-b.peakAt < 21600 {
 		u.Peak, u.PeakAt = b.peak, b.peakAt
@@ -171,7 +181,40 @@ func (p *pool) usage(now int64) utilization {
 	return u
 }
 
-func (p *pool) measure(ctx context.Context) (float64, error) {
+// Only count bytes acknowledged by the relay. A successful Write can merely
+// mean the data fit in the local kernel buffer.
+func uploadSample(ctx context.Context, conn net.Conn) float64 {
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	conn.SetDeadline(time.Now().Add(6 * time.Second))
+	elapsed := startMeasurement()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, uploadBlock)
+		for range uploadBlocks {
+			if _, err := conn.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	var rate float64
+	var ack [1]byte
+	for i := 1; i <= uploadBlocks; i++ {
+		if _, err := io.ReadFull(conn, ack[:]); err != nil || int(ack[0]) != i {
+			break
+		}
+		if i >= 2 {
+			rate = measuredMbps(int64(i*uploadBlock), elapsed())
+		}
+	}
+	conn.Close()
+	<-done
+	return rate
+}
+
+func (p *pool) measure(ctx context.Context) (measurement, error) {
 	c := p.client
 	if p.Control != 0 {
 		temp := lease{ctx: ctx, node: p.relay}
@@ -179,12 +222,12 @@ func (p *pool) measure(ctx context.Context) (float64, error) {
 		var err error
 		c, err = temp.acquire(c)
 		if err != nil {
-			return 0, err
+			return measurement{}, err
 		}
 	}
 	conn, err := c.connect(ctx, int(c.current.Load()), speedRoute)
 	if err != nil {
-		return 0, err
+		return measurement{}, err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -194,15 +237,24 @@ func (p *pool) measure(ctx context.Context) (float64, error) {
 	n, err := io.CopyN(io.Discard, conn, speedLimit)
 	rate := measuredMbps(n, elapsed())
 	if ctx.Err() != nil {
-		return 0, ctx.Err()
+		return measurement{}, ctx.Err()
 	}
 	if err != nil && n < 65536 {
-		return 0, fmt.Errorf("测速未完成 (%d 字节): %w", n, err)
+		return measurement{}, fmt.Errorf("测速未完成 (%d 字节): %w", n, err)
 	}
 	if rate == 0 {
-		return 0, fmt.Errorf("测速时间或数据量不足")
+		return measurement{}, fmt.Errorf("测速时间或数据量不足")
 	}
-	return rate, nil
+	sample := measurement{Mbps: rate}
+	conn.Close()
+	// Old relays reject the optional upload route. Keep their download result.
+	if up, e := c.connect(ctx, int(c.current.Load()), uploadRoute); e == nil {
+		sample.UploadMbps = uploadSample(ctx, up)
+		if sample.UploadMbps > 0 {
+			sample.UploadAt = time.Now().Unix()
+		}
+	}
+	return sample, ctx.Err()
 }
 func (m *manager) loadMeters() {
 	if m.meters != nil {
@@ -273,7 +325,7 @@ func (m *manager) startMeasurements(nodes []*pool, mode string) {
 			if p.Type == "tcp" {
 				sample, err = m.measureExternal(ctx, p, mode)
 			} else {
-				sample.Mbps, err = p.measure(ctx)
+				sample, err = p.measure(ctx)
 			}
 			m.Lock()
 			if ctx.Err() != nil {
@@ -287,6 +339,9 @@ func (m *manager) startMeasurements(nodes []*pool, mode string) {
 				p.meter.Lock()
 				p.meter.updateMeasurement(sample.Mbps, time.Now().Unix())
 				p.meter.sample.Method, p.meter.sample.FirstMS = sample.Method, sample.FirstMS
+				if sample.UploadMbps > 0 {
+					p.meter.sample.UploadMbps, p.meter.sample.UploadAt = sample.UploadMbps, sample.UploadAt
+				}
 				p.meter.Unlock()
 				m.noteQuality(p, nil)
 				m.saveMeters()
@@ -316,5 +371,5 @@ func (b *capacity) updateMeasurement(rate float64, now int64) {
 	}
 	b.retest = false
 	b.fastAt, b.lowSince, b.lastWindow = 0, 0, 0
-	b.sample = measurement{Mbps: rate, Estimate: estimate, At: now}
+	b.sample = measurement{Mbps: rate, Estimate: estimate, At: now, UploadMbps: b.sample.UploadMbps, UploadAt: b.sample.UploadAt}
 }

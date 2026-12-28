@@ -117,7 +117,7 @@ func (c *classifier) update(now time.Time, up, down int64, limit float64, t tuni
 
 // Short bursts prime subsequent dials. Confirmed downloads also qualify
 // for a second downstream path on a negotiated managed connection.
-func (m *metrics) noteDownload(now int64, threshold float64, confirmed bool, policy policy) {
+func (m *metrics) noteTraffic(now int64, threshold float64, confirmed, upload bool, policy policy) {
 	if policy.Traffic != "auto" || policy.Mode == "off" {
 		return
 	}
@@ -125,20 +125,29 @@ func (m *metrics) noteDownload(now int64, threshold float64, confirmed bool, pol
 	if hold == 0 {
 		hold = 60
 	}
-	if policy.Mode == "learn" && m.learnedUntil.Load() > now {
+	hot, learned := &m.hotUntil, &m.learnedUntil
+	if upload {
+		hot, learned = &m.uploadUntil, &m.uploadLearned
+		hold = min(5, hold)
+	}
+	if policy.Mode == "learn" && learned.Load() > now {
 		threshold *= 0.5
 	}
 	if confirmed {
 		m.lastBulk.Store(now)
 		if policy.Mode == "learn" {
-			m.learnedUntil.Store(now + 300)
+			learned.Store(now + 300)
 		}
 	} else {
 		m.Lock()
 		var recent int64
 		for _, b := range m.window {
 			if b.sec >= now-2 && b.sec <= now {
-				recent += b.bytes - b.up
+				if upload {
+					recent += b.up
+				} else {
+					recent += b.bytes - b.up
+				}
 			}
 		}
 		m.Unlock()
@@ -148,8 +157,8 @@ func (m *metrics) noteDownload(now int64, threshold float64, confirmed bool, pol
 		hold = min(hold, 5)
 	}
 	until := now + int64(hold)
-	for old := m.hotUntil.Load(); old < until; old = m.hotUntil.Load() {
-		if m.hotUntil.CompareAndSwap(old, until) {
+	for old := hot.Load(); old < until; old = hot.Load() {
+		if hot.CompareAndSwap(old, until) {
 			break
 		}
 	}
@@ -164,27 +173,34 @@ func (f *flow) sampleTraffic(now time.Time) {
 	limit := 0.0
 	if f.node != nil {
 		t = f.node.tuning
-		limit = f.node.usage(now.Unix()).Limit
+		u := f.node.usage(now.Unix())
+		limit = u.Limit
+		if u.UploadLimit > 0 && f.upload.Load()-f.class.up > f.download.Load()-f.class.down {
+			limit = u.UploadLimit
+		}
 	}
 	if t.Mode == "off" {
 		return
 	}
 	down := f.download.Load()
 	diff := down - f.class.down
+	up := f.upload.Load()
+	sent := up - f.class.up
+	uploading := sent > diff && f.route.Policy.Download == "bond"
 	before := f.class.last
-	f.class.update(now, f.upload.Load(), down, limit, t)
+	f.class.update(now, up, down, limit, t)
 	if before == f.class.last {
 		return
 	}
 	big := f.class.level == "大流量" || f.class.level == "超大流量"
-	if big && f.boost != nil {
+	if big && f.boost != nil && (!uploading || f.expandUpload() || diff >= 32<<10) {
 		select {
 		case f.boost <- struct{}{}:
 		default:
 		}
 	}
-	if big || diff > 0 {
-		f.route.stats.noteDownload(now.Unix(), f.class.threshold, big, f.route.Policy)
+	if big || diff > 0 || uploading {
+		f.route.stats.noteTraffic(now.Unix(), f.class.threshold, big, uploading, f.route.Policy)
 	}
 	if f.downloadStream != nil && big && diff >= 32<<10 && down >= 128<<10 {
 		f.downloadStream.promote()
@@ -457,6 +473,12 @@ func (r *routeState) distribute(list []*pool, large bool) {
 	}
 }
 
+// One healthy upload path needs no extra handshakes. Open alternatives
+// when the first path is not the selected one, or delivery stops progressing.
+func (f *flow) expandUpload() bool {
+	p := f.route.Policy
+	return p.UploadPaths != 1 || p.UploadNode != "" && p.UploadNode != "auto" && f.node != nil && f.node.Host != p.UploadNode
+}
 func (f *flow) preview(now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -471,14 +493,22 @@ func (f *flow) preview(now time.Time) {
 	if dt < .45 {
 		return
 	}
-	delta := down - f.previewDown
+	up := f.upload.Load()
+	delta, upDelta := down-f.previewDown, up-f.previewUp
+	f.previewUp = up
 	f.previewAt = now
 	f.previewDown = down
 	u := f.node.usage(now.Unix())
-	if dt > 2 || delta < 8192 || float64(delta)/dt < u.Threshold*1000 {
+	upThreshold := u.Threshold
+	if u.UploadLimit > 0 {
+		upThreshold = u.UploadLimit * 125 * float64(defaults.overlay(f.node.tuning).LargePct) / 100 * runningRules.Load().TrafficScale
+	}
+	download := delta >= 8192 && float64(delta)/dt >= u.Threshold*1000
+	upload := f.route.Policy.Download == "bond" && upDelta >= 8192 && float64(upDelta)/dt >= upThreshold*1000
+	if dt > 2 || !download && !upload {
 		return
 	}
-	if f.boost != nil {
+	if f.boost != nil && (download || f.expandUpload()) {
 		select {
 		case f.boost <- struct{}{}:
 		default:
@@ -488,9 +518,14 @@ func (f *flow) preview(now time.Time) {
 		m := f.route.stats
 		m.lastBulk.Store(now.Unix())
 		until := now.Unix() + 5
-		for old := m.hotUntil.Load(); old < until; old = m.hotUntil.Load() {
-			if m.hotUntil.CompareAndSwap(old, until) {
-				break
+		if upload {
+			m.uploadUntil.Store(until)
+		}
+		if download {
+			for old := m.hotUntil.Load(); old < until; old = m.hotUntil.Load() {
+				if m.hotUntil.CompareAndSwap(old, until) {
+					break
+				}
 			}
 		}
 	}

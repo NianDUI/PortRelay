@@ -81,7 +81,7 @@ func (r *routeState) report() map[string]any {
 	if health := r.directState.Load(); r.Policy.Direct == "prefer" && !health.ready(now) {
 		retry = int64((health.retryAt.Sub(now) + time.Second - 1) / time.Second)
 	}
-	return map[string]any{"selectionReason": plan.reason, "candidates": candidates, "supportsAutoTopology": true, "supportsBulkRoles": true, "supportsBond": true, "holdLeft": max(0, m.holdUntil()-now.Unix()), "last": last, "bytes": total, "next": next, "spill": spill, "preference": pref, "policy": r.Policy,
+	return map[string]any{"selectionReason": plan.reason, "candidates": candidates, "supportsAutoTopology": true, "supportsBulkRoles": true, "supportsUpload": true, "supportsBond": true, "holdLeft": max(0, m.holdUntil()-now.Unix()), "last": last, "bytes": total, "next": next, "spill": spill, "preference": pref, "policy": r.Policy,
 		"active": active, "count": count, "summary": summary, "attempts": attempts, "upload": m.upload, "download": m.download,
 		"upRate": up / 2, "downRate": down / 2, "retry": retry, "large": r.Policy.large(pred) || spill, "preferredHost": pin}
 }

@@ -27,7 +27,7 @@ func TestBulkSharesAndCooldown(t *testing.T) {
 	}
 	m := &metrics{}
 	m.add(100, 9<<20, false)
-	m.noteDownload(100, 50, true, policy{Traffic: "auto", Hold: 60})
+	m.noteTraffic(100, 50, true, false, policy{Traffic: "auto", Hold: 60})
 	m.add(104, 1024, false)
 	if m.holdUntil() != 105 || m.recentPressure(105, 9<<20) != 1024 {
 		t.Fatal("stale download")

@@ -31,8 +31,8 @@ const bondQueueSize = bondWindow + (bondWindow + bondAckGroup - 1)
 const bondAck = ^uint32(0)
 
 type bondHello struct {
-	Packed          bool `json:"deflate1,omitempty"`
-	weight          float64
+	Packed bool `json:"deflate1,omitempty"`
+
 	Role            bulkRole `json:"role,omitempty"`
 	Stable          string
 	Reserve         int
@@ -62,6 +62,8 @@ type bondLane struct {
 	rate            float64
 	sent            int
 	share, finish   float64
+	retryAfter      time.Time
+	measuredUpload  bool
 	preferred, bulk bool
 }
 type bondEvent struct {
@@ -310,7 +312,12 @@ func (s *bondSession) run(first *bondLane) {
 			if p == nil || p.lane != nil {
 				continue
 			}
-			l := bestLane(lanes, len(p.data))
+			var l *bondLane
+			if s.f != nil && s.f.route != nil {
+				l = uploadLane(lanes, len(p.data), s.f.route.Policy, time.Now())
+			} else {
+				l = bestLane(lanes, len(p.data))
+			}
 			// A lost delivery barrier can hold all surviving lanes' ACKs.
 			// Permit just the oldest retransmission past the byte window.
 			// Keep queue space for ACKs and never block the session loop.
@@ -377,7 +384,19 @@ func (s *bondSession) run(first *bondLane) {
 				return
 			}
 			for _, p := range pending {
+				if p.lane != nil && len(lanes) == 1 && s.f != nil && now.Sub(p.at) > 2*time.Second && p.lane.tier(now) == 4 {
+					select {
+					case s.f.boost <- struct{}{}:
+					default:
+					}
+				}
 				if p.lane != nil && now.Sub(p.at) > min(12*time.Second, max(4*time.Second, 4*p.lane.rtt)) {
+					if s.f != nil && s.f.route != nil && s.f.route.stats != nil {
+						m := s.f.route.stats
+						m.Lock()
+						m.bondQualityLocked(p.lane.host, now.Unix()).retryAfter = now.Add(15 * time.Second)
+						m.Unlock()
+					}
 					drop(p.lane)
 				}
 			}
@@ -696,10 +715,9 @@ func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) 
 	defer stop()
 	h.Role = p.BulkRole
 	h.Host = p.Host
-	h.Mbps = p.usage(time.Now().Unix()).available()
-	if h.weight > 0 {
-		h.Mbps *= h.weight
-	}
+	// The exit only schedules downloads. Keep the existing wire format.
+	u := p.usage(time.Now().Unix())
+	h.Mbps = max(0, u.Limit-u.Down) * max(0, 1-u.Penalty*runningRules.Load().FailureWeight)
 	if h.Role.tier() != 1 {
 		h.Bulk = true
 	}

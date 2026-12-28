@@ -12,19 +12,20 @@ import (
 // A client-to-exit observation is not interchangeable with the entry's
 // measurement of its own last hop. Keep the two sets of samples separate.
 type bondQuality struct {
-	At       int64   `json:"at"`
-	LastDial int64   `json:"lastDial"`
-	LastAck  int64   `json:"lastAck"`
-	DialMS   float64 `json:"dialMS"`
-	RTT      float64 `json:"rtt"`
-	Jitter   float64 `json:"jitter"`
-	Samples  int     `json:"samples"`
-	OK       int     `json:"ok"`
-	Slow     bool    `json:"slow"`
-	Error    string  `json:"error,omitempty"`
-	outcomes uint32
-	baseline float64
-	since    int64
+	At         int64   `json:"at"`
+	LastDial   int64   `json:"lastDial"`
+	LastAck    int64   `json:"lastAck"`
+	DialMS     float64 `json:"dialMS"`
+	RTT        float64 `json:"rtt"`
+	Jitter     float64 `json:"jitter"`
+	Samples    int     `json:"samples"`
+	OK         int     `json:"ok"`
+	Slow       bool    `json:"slow"`
+	Error      string  `json:"error,omitempty"`
+	retryAfter time.Time
+	outcomes   uint32
+	baseline   float64
+	since      int64
 }
 
 func (m *metrics) bondQualityLocked(host string, now int64) *bondQuality {
@@ -105,10 +106,27 @@ func (m *metrics) bondFactor(host string, now int64) float64 {
 }
 func (r *routeState) openMeasuredLane(ctx context.Context, p *pool, roots *x509.CertPool, h bondHello) (*bondLane, error) {
 	start := time.Now()
-	if r.Policy.Mode != "off" {
-		h.weight = r.stats.bondFactor(p.Host, start.Unix())
-	}
 	lane, err := p.dialBond(ctx, roots, h)
+	if err == nil {
+		u := p.usage(time.Now().Unix())
+		lane.share = 4
+		if u.UploadLimit > 0 {
+			lane.share = max(.05, u.UploadLimit-u.Up)
+			lane.measuredUpload = true
+		}
+		lane.share *= max(.1, 1-u.Penalty*runningRules.Load().FailureWeight)
+		if r.Policy.Mode != "off" && r.stats != nil {
+			lane.share *= r.stats.bondFactor(p.Host, start.Unix())
+			r.stats.Lock()
+			if v := r.stats.bondStats[p.Host]; v != nil {
+				lane.retryAfter = v.retryAfter
+			}
+			r.stats.Unlock()
+		}
+		lane.rate = lane.share * 125000
+		lane.reserve = 0
+		lane.preferred = p.Host == r.Policy.UploadNode && !u.degraded && !u.Forced && u.Penalty < .25
+	}
 	if ctx.Err() == nil {
 		r.stats.bondAttempt(p.Host, start, err)
 	}

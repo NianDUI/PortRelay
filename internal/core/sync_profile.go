@@ -134,7 +134,8 @@ func cleanPaths(source map[string]map[string][]pathStat, c config) map[string]ma
 const (
 	backupSchema         = 1
 	compressionSchema    = 2
-	currentProfileSchema = compressionSchema
+	uploadSchema         = 3
+	currentProfileSchema = uploadSchema
 )
 
 func (q syncReq) writerSchema() int {
@@ -175,6 +176,16 @@ func (d registry) checkWriterSchema(q syncReq) error {
 		return nil
 	}
 	current := d.current().Profile.Config
+	if schema < uploadSchema {
+		if current.Policy.UploadPaths != 0 || current.Policy.UploadNode != "" {
+			return fmt.Errorf("共享配置已启用上传调度，请升级本机核心后再上传")
+		}
+		for _, r := range current.Routes {
+			if r.Policy.UploadPaths != 0 || r.Policy.UploadNode != "" {
+				return fmt.Errorf("共享映射已启用上传调度，请升级本机核心后再上传")
+			}
+		}
+	}
 	for _, n := range current.Relays {
 		if n.ControlBackup != 0 && schema < backupSchema {
 			return fmt.Errorf("共享配置已启用备用控制端口，请升级本机核心后再上传")

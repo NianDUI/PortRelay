@@ -12,13 +12,15 @@ import (
 )
 
 type policy struct {
-	MaxHops  int    `json:"maxHops,omitempty"`
-	ExitCert string `json:"exitCert,omitempty"`
-	Paths    int    `json:"maxPaths,omitempty"`
-	Weighted string `json:"firstRoute,omitempty"`
-	Hold     int    `json:"downloadHoldSec,omitempty"`
-	Download string `json:"download,omitempty"`
-	Mesh     string `json:"mesh,omitempty"`
+	UploadNode  string `json:"uploadNode,omitempty"`
+	UploadPaths int    `json:"uploadPaths,omitempty"`
+	MaxHops     int    `json:"maxHops,omitempty"`
+	ExitCert    string `json:"exitCert,omitempty"`
+	Paths       int    `json:"maxPaths,omitempty"`
+	Weighted    string `json:"firstRoute,omitempty"`
+	Hold        int    `json:"downloadHoldSec,omitempty"`
+	Download    string `json:"download,omitempty"`
+	Mesh        string `json:"mesh,omitempty"`
 	tuning
 	Traffic   string `json:"traffic,omitempty"`
 	SmallNode string `json:"smallNode,omitempty"`
@@ -37,6 +39,12 @@ func (p policy) merge(o policy) policy {
 	}
 	if o.MaxHops != 0 {
 		p.MaxHops = o.MaxHops
+	}
+	if o.UploadNode != "" {
+		p.UploadNode = o.UploadNode
+	}
+	if o.UploadPaths != 0 {
+		p.UploadPaths = o.UploadPaths
 	}
 	if o.Paths != 0 {
 		p.Paths = o.Paths
@@ -85,6 +93,9 @@ func (p policy) validate() error {
 	}
 	if p.MaxHops != 0 && (p.MaxHops < 2 || p.MaxHops > 4) {
 		return fmt.Errorf("TCP 中转跳数上限应为 2–4")
+	}
+	if p.UploadPaths < 0 || p.UploadPaths > 8 {
+		return fmt.Errorf("上传路径上限应为 1–8，留空跟随聚合上限")
 	}
 	if p.Paths != 0 && (p.Paths < 2 || p.Paths > 8) {
 		return fmt.Errorf("聚合路径上限应为 2–8")
@@ -214,7 +225,12 @@ func (c *config) validateClient() error {
 		seen[n.Host] = true
 	}
 	check := func(p policy) error {
-		for _, host := range []string{p.SmallNode, p.LargeNode} {
+		for _, n := range c.Relays {
+			if n.Type == "tcp" && n.Host == p.UploadNode {
+				return fmt.Errorf("上传首选仅支持托管节点")
+			}
+		}
+		for _, host := range []string{p.SmallNode, p.LargeNode, p.UploadNode} {
 			if host != "" && host != "auto" && !seen[host] {
 				return fmt.Errorf("首选节点 %s 不存在，请先将对应策略改为自动", host)
 			}
@@ -241,13 +257,14 @@ func (c *config) validateClient() error {
 // 以映射为单位汇总最近十个自然秒的双向字节数。
 type bucket struct{ sec, bytes, up int64 }
 type metrics struct {
-	bondStats    map[string]*bondQuality
-	probes       map[string]probeResult
-	credits      map[string]float64
-	paths        map[string]map[string]pathStat
-	lastBulk     atomic.Int64
-	hotUntil     atomic.Int64
-	learnedUntil atomic.Int64
+	bondStats                  map[string]*bondQuality
+	probes                     map[string]probeResult
+	credits                    map[string]float64
+	paths                      map[string]map[string]pathStat
+	lastBulk                   atomic.Int64
+	hotUntil                   atomic.Int64
+	uploadUntil, uploadLearned atomic.Int64
+	learnedUntil               atomic.Int64
 	sync.Mutex
 	window           [10]bucket
 	upload, download int64
