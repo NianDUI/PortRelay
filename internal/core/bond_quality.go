@@ -22,6 +22,8 @@ type bondQuality struct {
 	OK         int     `json:"ok"`
 	Slow       bool    `json:"slow"`
 	Error      string  `json:"error,omitempty"`
+	uploadAt   int64
+	uploadMbps float64
 	retryAfter time.Time
 	outcomes   uint32
 	baseline   float64
@@ -85,6 +87,29 @@ func (v *bondQuality) observeRTT(now int64, ms float64) {
 	}
 	v.LastAck = now
 }
+
+// Only sample sustained payload delivery. Exclude idle gaps and ambiguous retries.
+func (l *bondLane) observeUpload(m *metrics, now time.Time, n int) {
+	if m == nil || l.sampleStart.IsZero() {
+		return
+	}
+	l.sampleBytes += n
+	dt := now.Sub(l.sampleStart)
+	if dt < 500*time.Millisecond || l.sampleBytes < 2*bondBlock {
+		return
+	}
+	mbps := float64(l.sampleBytes) / dt.Seconds() / 125000
+	l.sampleStart, l.sampleBytes = now, 0
+	l.timing.uploadMbps = mbps
+	m.Lock()
+	defer m.Unlock()
+	v := m.bondQualityLocked(l.host, now.Unix())
+	if v.uploadMbps > 0 && now.Unix()-v.uploadAt < 60 {
+		mbps = .7*v.uploadMbps + .3*mbps
+	}
+	v.uploadAt, v.uploadMbps = now.Unix(), mbps
+}
+
 func (m *metrics) bondFactor(host string, now int64) float64 {
 	if m == nil {
 		return 1
@@ -120,6 +145,9 @@ func (r *routeState) openMeasuredLane(ctx context.Context, p *pool, roots *x509.
 			r.stats.Lock()
 			if v := r.stats.bondStats[p.Host]; v != nil {
 				lane.retryAfter = v.retryAfter
+				if r.Policy.Upload == "adaptive" && start.Unix()-v.uploadAt < 60 {
+					lane.timing.uploadMbps = v.uploadMbps
+				}
 			}
 			r.stats.Unlock()
 		}
@@ -129,6 +157,15 @@ func (r *routeState) openMeasuredLane(ctx context.Context, p *pool, roots *x509.
 		lane.rate = lane.share * 125000
 		if r.Policy.Mode != "off" {
 			lane.credit = min(24*bondBlock, max(6*bondBlock, lane.rate*.35))
+			// Leave room for the helper before the first path queues the entire burst.
+			if lo, hi := r.Policy.uploadRange(); hi > lo {
+				if !lane.measuredUpload {
+					lane.credit = 6 * bondBlock
+				}
+				if lane.timing.uploadMbps > 0 {
+					lane.credit = min(lane.credit, max(6*bondBlock, lane.timing.uploadMbps*125000*.35))
+				}
+			}
 		}
 		lane.reserve = 0
 		lane.preferred = p.Host == r.Policy.UploadNode && p.uploadReady(u)

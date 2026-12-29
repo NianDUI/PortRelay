@@ -371,7 +371,7 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 			go p.client.rotate(ctx, interval)
 		}
 	}
-	// Prime one authenticated stream per adaptive mapping without dialing a target.
+	// Prime the primary and one eligible upload helper without dialing a target.
 	for _, e := range next {
 		r := e.state
 		if e.listener == nil || r.Policy.Download != "bond" || r.Policy.Upload != "adaptive" || r.Policy.Mode == "off" || r.Policy.Direct == "only" {
@@ -381,6 +381,14 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 		if len(order) > 0 && order[0].client.lease != nil {
 			if roots, err := exitRoots(r.Policy.ExitCert); err == nil {
 				order[0].warmBond(roots, &order[0].warm)
+				if lo, hi := r.Policy.uploadRange(); hi > lo {
+					for _, p := range order[1:] {
+						if p.client.lease != nil && p.BulkRole != roleBackup && p.uploadReady(p.usage(time.Now().Unix())) {
+							p.warmBond(roots, &p.bulkWarm)
+							break
+						}
+					}
+				}
 			}
 		}
 	}

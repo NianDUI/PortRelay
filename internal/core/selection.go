@@ -166,6 +166,10 @@ func (r *routeState) preferUpload(nodes []*pool, now time.Time, allowMeasured bo
 		m := r.stats
 		m.Lock()
 		v := m.bondStats[p.Host]
+		var delivered float64
+		if r.Policy.Upload == "adaptive" && v != nil && now.Unix()-v.uploadAt < 60 {
+			delivered = v.uploadMbps
+		}
 		blocked := now.Sub(m.failed[p.Host]) < penalty || v != nil && (now.Before(v.retryAfter) || v.Slow && now.Unix()-v.LastAck < 15 || v.Error != "" && now.Unix()-v.LastDial < 15)
 		m.Unlock()
 		if blocked {
@@ -175,7 +179,15 @@ func (r *routeState) preferUpload(nodes []*pool, now time.Time, allowMeasured bo
 			best = i
 			break
 		}
-		w := (u.UploadLimit - u.Up) * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
+		available := u.UploadLimit - u.Up
+		if delivered > 0 {
+			if u.UploadLimit <= 0 {
+				available = delivered
+			} else {
+				available = min(available, delivered)
+			}
+		}
+		w := available * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
 		if u.Exit != nil {
 			w *= u.Exit.score()
 		}

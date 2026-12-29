@@ -23,6 +23,8 @@ type uploadTrial struct {
 	bytes       int
 	backlog     int
 	baseline    float64
+	waiting     bool
+	pending     int
 }
 
 func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bool) int {
@@ -30,15 +32,35 @@ func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bo
 		a.start = now
 		return paths
 	}
+	if a.waiting {
+		// Active counts lanes with a payload ACK since this trial started.
+		// A completed dial alone is not evidence that the lane can deliver.
+		if active >= paths {
+			a.waiting = false
+			a.start, a.bytes, a.backlog = now, 0, 0
+			return paths
+		}
+		if a.pending > 0 && now.Sub(a.start) < 10*time.Second {
+			return paths
+		}
+		a.waiting = false
+		a.start, a.bytes, a.backlog, a.baseline = now, 0, 0, 0
+		a.hold = now.Add(3 * time.Second)
+		if a.pending == 0 {
+			return lo
+		}
+		return max(lo, paths-1)
+	}
 	if pressure {
 		a.backlog++
 	}
 	dt := now.Sub(a.start)
-	if dt < 2*time.Second {
+	early := paths == lo && paths < hi && a.pending >= 4*bondBlock && dt >= 400*time.Millisecond && !now.Before(a.hold)
+	if !early && dt < 2*time.Second {
 		return paths
 	}
 	rate := float64(a.bytes) / dt.Seconds()
-	busy := a.backlog >= 4
+	busy := early || a.backlog >= 4
 	a.start, a.bytes, a.backlog = now, 0, 0
 	if !busy && rate < 32<<10 {
 		a.baseline = 0
@@ -55,8 +77,9 @@ func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bo
 	if !busy {
 		return max(lo, paths-1)
 	}
-	if rate > 0 && paths < hi && active >= paths && !now.Before(a.hold) {
-		a.baseline = rate
+	if (early || rate > 0) && paths < hi && active >= paths && !now.Before(a.hold) {
+		a.waiting = true
+		a.baseline = max(1, rate)
 		return paths + 1
 	}
 	return paths
@@ -75,7 +98,11 @@ func (l *bondLane) adjustCredit(now time.Time, n int) {
 		}
 		return
 	}
-	target := min(float64(bondWindow*bondBlock), max(6*bondBlock, 2*l.rate*l.rtt.Seconds()+2*bondBlock))
+	rate := l.rate
+	if l.timing.uploadMbps > 0 {
+		rate = min(rate, l.timing.uploadMbps*125000)
+	}
+	target := min(float64(bondWindow*bondBlock), max(6*bondBlock, 2*rate*l.rtt.Seconds()+2*bondBlock))
 	if l.credit < target {
 		l.credit = min(target, l.credit+float64(n)/4)
 	} else {

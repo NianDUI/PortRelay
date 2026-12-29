@@ -123,6 +123,10 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 		if l.ackBytes >= 4*bondBlock {
 			w = min(w, max(.05, l.rate/125000))
 		}
+		if p.Upload == "adaptive" && l.timing.uploadMbps > 0 {
+			w = min(w, max(.05, l.timing.uploadMbps))
+			w /= 1 + float64(l.inFlight)/max(4*bondBlock, l.credit)
+		}
 		w /= max(1, l.rtt.Seconds()/.5)
 		// In single-path mode, avoid moving a healthy burst between close
 		// peers on every ACK. A preferred lane still wins the comparison.
@@ -327,6 +331,9 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 				if p != keep {
 					delete(active, p)
 					go l.Close()
+					if r.Policy.Upload == "adaptive" && p.BulkRole != roleBackup && p.client.lease != nil {
+						p.warmBond(roots, &p.bulkWarm)
+					}
 				}
 			}
 		}
@@ -430,6 +437,13 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 				s.f.laneChanged(res.p.Host + " 链路断开，重新选路")
 				retry[res.p] = time.Now().Add(time.Second)
 				delete(active, res.p)
+				if r.Policy.Upload == "adaptive" && time.Now().Before(upUntil) {
+					// Keep the survivor and immediately fill the missing slot using a warm peer.
+					upUntil = time.Now().Add(quietPeriod)
+					if len(active) == 0 {
+						retry[res.p] = time.Now().Add(200 * time.Millisecond)
+					}
+				}
 				if len(active) == 0 {
 					until = time.Now().Add(quietPeriod)
 				}

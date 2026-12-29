@@ -45,6 +45,9 @@ type bondHello struct {
 	Mbps            float64
 }
 type bondLane struct {
+	uploadAck   time.Time
+	sampleStart time.Time
+	sampleBytes int
 	credit      float64
 	reduceAfter time.Time
 	packed      bool
@@ -362,6 +365,9 @@ func (s *bondSession) run(first *bondLane) {
 			l.sent++
 			if l.inFlight == 0 {
 				l.progress = p.at
+				if hi > lo && (l.sampleStart.IsZero() || p.at.Sub(l.uploadAck) > time.Second) {
+					l.sampleStart, l.sampleBytes = p.at, 0
+				}
 			}
 			l.inFlight += len(p.data)
 			l.out <- p.chunk
@@ -402,6 +408,7 @@ func (s *bondSession) run(first *bondLane) {
 		case l := <-s.joins:
 			attach(l)
 		case c := <-feed:
+			trial.pending += len(c.data)
 			pending[c.seq] = &pendingBlock{chunk: c}
 			next++
 			sentFin = len(c.data) == 0
@@ -413,7 +420,16 @@ func (s *bondSession) run(first *bondLane) {
 			if hi > lo {
 				old := send.UploadPaths
 				pressure := next-base >= bondWindow/2 || len(input) == cap(input) || lastUpload != nil && laneFull(lastUpload)
-				send.UploadPaths = trial.step(now, old, lo, hi, len(lanes), pressure)
+				active := len(lanes)
+				if trial.waiting {
+					active = 0
+					for _, lane := range lanes {
+						if lane.uploadAck.After(trial.start) {
+							active++
+						}
+					}
+				}
+				send.UploadPaths = trial.step(now, old, lo, hi, active, pressure || trial.pending >= 4*bondBlock)
 				if old != send.UploadPaths {
 					s.f.laneChanged(fmt.Sprintf("自动上传路径上限 %d → %d", old, send.UploadPaths))
 				}
@@ -489,8 +505,13 @@ func (s *bondSession) run(first *bondLane) {
 						l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()
 					}
 				}
+				trial.pending -= len(p.data)
 				if hi > lo {
 					trial.bytes += len(p.data)
+					if p.original == nil && len(p.data) > 0 {
+						l.uploadAck = time.Now()
+						l.observeUpload(s.f.route.stats, l.uploadAck, len(p.data))
+					}
 				}
 				l.progress = time.Now()
 				if p.original == nil {

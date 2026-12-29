@@ -18,6 +18,10 @@ func TestAdaptiveTrial(t *testing.T) {
 	count := lo
 	sample := func(bytes, want int, busy bool) {
 		t.Helper()
+		if a.waiting {
+			a.pending = 1
+			count = a.step(now, count, lo, hi, count, false)
+		}
 		a.bytes = bytes
 		if busy {
 			a.backlog = 5
@@ -222,5 +226,60 @@ func TestAdaptiveBarrierAck(t *testing.T) {
 				t.Fatal("duplicate ack")
 			}
 		})
+	}
+}
+
+func TestAdaptiveWaitForPayload(t *testing.T) {
+	now := time.Now()
+	a := uploadTrial{start: now, pending: 4 * bondBlock, bytes: 40000}
+	step := func(ms, paths, confirmed, want int) {
+		t.Helper()
+		if got := a.step(now.Add(time.Duration(ms)*time.Millisecond), paths, 1, 3, confirmed, true); got != want {
+			t.Fatalf("at %dms got %d want %d", ms, got, want)
+		}
+	}
+	step(200, 1, 1, 1)
+	step(400, 1, 1, 2)
+	a.bytes = 900000
+	step(2600, 2, 1, 2)
+	step(6100, 2, 2, 2)
+	if a.waiting || a.bytes != 0 || a.baseline != 100000 {
+		t.Fatalf("dial counted in trial: %+v", a)
+	}
+	step(8000, 2, 2, 2)
+	a.bytes = 210000
+	a.backlog = 5
+	step(8100, 2, 2, 1)
+	step(9000, 1, 1, 1)
+	a = uploadTrial{start: now, waiting: true, pending: 4 * bondBlock, baseline: 10000}
+	step(10000, 2, 1, 1)
+	step(10500, 1, 1, 1)
+	step(13000, 1, 1, 2)
+	a.pending = 0
+	step(13200, 2, 1, 1)
+}
+
+func TestAdaptiveDeliveredRate(t *testing.T) {
+	now := time.Now()
+	p := policy{Upload: "adaptive", UploadPaths: 2, Paths: 3, tuning: defaults}
+	m := &metrics{}
+	l := newLane(nil, bondHello{Host: "slow", Mbps: 20}, nil)
+	l.sampleStart = now.Add(-time.Second)
+	l.observeUpload(m, now, 65536)
+	fast := newLane(nil, bondHello{Host: "fast", Mbps: 3}, nil)
+	if uploadLane(map[string]*bondLane{"slow": l, "fast": fast}, bondBlock, p, now, nil) != fast {
+		t.Fatal("ignored actual delivery")
+	}
+	makePool := func(host string, rate float64) *pool {
+		return &pool{relay: relay{Host: host, tuning: defaults}, meter: &capacity{sample: measurement{UploadMbps: rate, UploadAt: now.Unix()}}}
+	}
+	slow, other := makePool("slow", 20), makePool("fast", 3)
+	r := &routeState{route: route{Policy: p}, stats: m}
+	nodes := []*pool{slow, other}
+	if !r.preferUpload(nodes, now, true) || nodes[0] != other {
+		t.Fatal("prediction ignored ACKs")
+	}
+	if !r.preferUpload(nodes, now.Add(time.Minute), true) || nodes[0] != slow {
+		t.Fatal("expired ACK used")
 	}
 }
