@@ -113,13 +113,19 @@ func (r *routeState) plan(n int64, udp, dial bool) entryPlan {
 	}
 	if !udp && r.Policy.Download == "bond" && r.Policy.Mode != "off" && r.Policy.Traffic == "auto" && nodes[0].Type != "tcp" {
 		now := time.Now()
-		predicted := r.stats.uploadUntil.Load() > now.Unix() && r.stats.holdUntil() <= now.Unix()
-		if predicted || !large && (pin == "" || pin == "auto") && r.Policy.UploadNode != "" && r.Policy.UploadNode != "auto" {
-			if r.preferUpload(nodes, now) {
+		predicted := r.stats.predictUpload(now.Unix())
+		// A busy mapping can carry concurrent uploads and downloads. Start
+		// on the requested upload lane while retaining the download fan-out.
+		pinned := r.Policy.UploadNode != "" && r.Policy.UploadNode != "auto"
+		lo, _ := r.Policy.uploadRange()
+		single := lo == 1
+		auto := r.Policy.Upload == "adaptive" && !pinned
+		if (pin == "" || pin == "auto") && (predicted || pinned && (!large || single) || auto && !large) {
+			if r.preferUpload(nodes, now, predicted || !large) {
 				plan.reason = "上传首选或剩余上行带宽优先"
-			}
-			if predicted {
-				plan.large = r.Policy.UploadPaths != 1
+				if predicted && r.stats.holdUntil() <= now.Unix() {
+					plan.large = !single
+				}
 			}
 		}
 	}
@@ -142,20 +148,25 @@ func (r *routeState) plan(n int64, udp, dial bool) entryPlan {
 
 // Use only fresh upload measurements for automatic promotion. Unknown paths
 // retain their ordinary ordering until a sample becomes available.
-func (r *routeState) preferUpload(nodes []*pool, now time.Time) bool {
+func (r *routeState) preferUpload(nodes []*pool, now time.Time, allowMeasured bool) bool {
+	penalty := r.penalty
+	if penalty <= 0 {
+		penalty = time.Minute
+	}
 	best, score := -1, 0.
+	measured := false
 	for i, p := range nodes {
-		if p.Type == "tcp" || p.BulkRole == roleBackup {
+		if p.Type == "tcp" || p.BulkRole == roleBackup || !allowMeasured && p.Host != r.Policy.UploadNode {
 			continue
 		}
 		u := p.usage(now.Unix())
-		if u.degraded || u.Penalty >= .25 || u.Forced || u.UploadLimit > 0 && u.Up*100 >= u.UploadLimit*float64(defaults.overlay(p.tuning).Spill) {
+		if !p.uploadReady(u) {
 			continue
 		}
 		m := r.stats
 		m.Lock()
 		v := m.bondStats[p.Host]
-		blocked := now.Sub(m.failed[p.Host]) < max(r.penalty, time.Minute) || v != nil && (now.Before(v.retryAfter) || v.Slow && now.Unix()-v.LastAck < 15 || v.Error != "" && now.Unix()-v.LastDial < 15)
+		blocked := now.Sub(m.failed[p.Host]) < penalty || v != nil && (now.Before(v.retryAfter) || v.Slow && now.Unix()-v.LastAck < 15 || v.Error != "" && now.Unix()-v.LastDial < 15)
 		m.Unlock()
 		if blocked {
 			continue
@@ -165,7 +176,14 @@ func (r *routeState) preferUpload(nodes []*pool, now time.Time) bool {
 			break
 		}
 		w := (u.UploadLimit - u.Up) * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
-		if w > score*1.1 {
+		if u.Exit != nil {
+			w *= u.Exit.score()
+		}
+		if measured && u.Exit == nil {
+			continue
+		}
+		if w > 0 && (w > score*1.1 || !measured && u.Exit != nil) {
+			measured = u.Exit != nil
 			best, score = i, w
 		}
 	}

@@ -43,6 +43,7 @@ func (s measurement) weight(now int64) float64 {
 }
 
 type capacity struct {
+	exits                        map[string]exitSpeed
 	retest                       bool
 	fastAt, lowSince, lastWindow int64
 	probe                        diagnostic
@@ -59,6 +60,7 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
+	Exit         *exitSpeed                 `json:"exit,omitempty"`
 	UploadLimit  float64                    `json:"uploadLimit,omitempty"`
 	SampleWeight float64                    `json:"sampleWeight"`
 	Transports   map[string]transportSample `json:"transports,omitempty"`
@@ -159,6 +161,20 @@ func (p *pool) usage(now int64) utilization {
 			u.Penalty = max(u.Penalty, loss*.5)
 		}
 	}
+	if p.exitKey != "" && t.Mode != "off" {
+		v := b.exits[p.exitKey]
+		if w := v.weight(now); w > 0 {
+			u.Exit = &v
+			if p.Mbps == 0 {
+				u.Limit = v.Down * w
+				u.UploadLimit = v.Up * w
+			}
+			u.latencyMS = v.RTT
+		}
+		if v.FailedAt > 0 && now-v.FailedAt < 600 {
+			u.Penalty = max(u.Penalty, v.Failure)
+		}
+	}
 	u.Threshold = float64(t.Fallback)
 	if u.Limit > 0 {
 		u.Threshold = u.Limit * 125 * float64(t.LargePct) / 100
@@ -179,6 +195,22 @@ func (p *pool) usage(now int64) utilization {
 	u.Forced = t.Mode != "off" && u.Limit > 0 && load*100 >= u.Limit*float64(t.Force)
 	u.Busy = p.busy
 	return u
+}
+
+// Normalize upload pressure against the uplink before applying the
+// configured combined-load rule. The generic Forced flag uses downlink Mbps.
+func (p *pool) uploadReady(u utilization) bool {
+	if u.degraded || u.Penalty >= .25 {
+		return false
+	}
+	if u.UploadLimit <= 0 {
+		return !u.Forced
+	}
+	t := defaults.overlay(p.tuning)
+	if u.Up*100 >= u.UploadLimit*float64(t.Spill) {
+		return false
+	}
+	return !u.Forced || u.Limit > 0 && runningRules.Load().load(u.Up/u.UploadLimit, u.Down/u.Limit)*100 < float64(t.Force)
 }
 
 // Only count bytes acknowledged by the relay. A successful Write can merely
@@ -308,6 +340,13 @@ func (m *manager) speedTest(w http.ResponseWriter, host, mode string) {
 }
 func (m *manager) startMeasurements(nodes []*pool, mode string) {
 	ctx := m.checkContext
+	exits := map[string]string{}
+	for _, e := range m.entries {
+		if e.listener != nil && e.state != nil && e.state.Policy.Download == "bond" && e.state.Policy.Direct != "only" {
+			cert := e.state.Policy.ExitCert
+			exits[exitID(cert)] = cert
+		}
+	}
 	for _, p := range nodes {
 		p.meter.Lock()
 		p.meter.lastTry = time.Now().Unix()
@@ -326,6 +365,20 @@ func (m *manager) startMeasurements(nodes []*pool, mode string) {
 				sample, err = m.measureExternal(ctx, p, mode)
 			} else {
 				sample, err = p.measure(ctx)
+				if err == nil && p.Control != 0 {
+					for key, cert := range exits {
+						if ctx.Err() != nil {
+							return
+						}
+						v := p.probeExit(ctx, cert)
+						if ctx.Err() != nil {
+							return
+						}
+						p.meter.Lock()
+						p.meter.learnExit(key, v, time.Now().Unix())
+						p.meter.Unlock()
+					}
+				}
 			}
 			m.Lock()
 			if ctx.Err() != nil {

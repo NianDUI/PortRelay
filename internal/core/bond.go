@@ -31,7 +31,9 @@ const bondQueueSize = bondWindow + (bondWindow + bondAckGroup - 1)
 const bondAck = ^uint32(0)
 
 type bondHello struct {
-	Packed bool `json:"deflate1,omitempty"`
+	dedicated bool
+	Probe     string `json:"probe,omitempty"`
+	Packed    bool   `json:"deflate1,omitempty"`
 
 	Role            bulkRole `json:"role,omitempty"`
 	Stable          string
@@ -43,14 +45,16 @@ type bondHello struct {
 	Mbps            float64
 }
 type bondLane struct {
-	packed   bool
-	reported time.Time
-	timing   bondQuality
-	role     bulkRole
-	progress time.Time
-	reserve  float64
-	ackBytes int64
-	lastAck  time.Time
+	credit      float64
+	reduceAfter time.Time
+	packed      bool
+	reported    time.Time
+	timing      bondQuality
+	role        bulkRole
+	progress    time.Time
+	reserve     float64
+	ackBytes    int64
+	lastAck     time.Time
 	net.Conn
 	host            string
 	meter           *capacity
@@ -73,11 +77,13 @@ type bondEvent struct {
 	early       bool
 }
 type pendingBlock struct {
+	original *bondLane
 	chunk
 	lane *bondLane
 	at   time.Time
 }
 type bondSession struct {
+	demand chan int
 	ctx    context.Context
 	cancel context.CancelFunc
 	joins  chan *bondLane
@@ -88,7 +94,7 @@ type bondSession struct {
 
 func newBond(ctx context.Context, local net.Conn, f *flow) *bondSession {
 	ctx, cancel := context.WithCancel(ctx)
-	return &bondSession{ctx: ctx, cancel: cancel, joins: make(chan *bondLane), events: make(chan bondEvent, 32), local: local, f: f}
+	return &bondSession{demand: make(chan int, 1), ctx: ctx, cancel: cancel, joins: make(chan *bondLane), events: make(chan bondEvent, 32), local: local, f: f}
 }
 func newLane(conn net.Conn, h bondHello, m *capacity) *bondLane {
 	rate := h.Mbps
@@ -216,6 +222,20 @@ func (s *bondSession) run(first *bondLane) {
 	waiting := map[uint64]bondEvent{}
 	var base, next, expected uint64
 	var sentFin, gotFin bool
+	var lastUpload *bondLane
+	var drain func()
+	if s.f != nil {
+		if stream, ok := first.transport().(*pooledStream); ok {
+			drain = stream.drain
+		}
+	}
+	var send policy
+	if s.f != nil && s.f.route != nil {
+		send = s.f.route.Policy
+	}
+	lo, hi := send.uploadRange()
+	send.UploadPaths = lo
+	var trial uploadTrial
 	var emptySince time.Time
 	input := make(chan chunk, 2)
 	go s.input(input)
@@ -271,6 +291,9 @@ func (s *bondSession) run(first *bondLane) {
 	}
 	drop := func(l *bondLane) {
 		delete(lanes, l.host)
+		if lastUpload == l {
+			lastUpload = nil
+		}
 		close(l.done)
 		go l.Close()
 		if s.f != nil {
@@ -314,7 +337,7 @@ func (s *bondSession) run(first *bondLane) {
 			}
 			var l *bondLane
 			if s.f != nil && s.f.route != nil {
-				l = uploadLane(lanes, len(p.data), s.f.route.Policy, time.Now())
+				l = uploadLane(lanes, len(p.data), send, time.Now(), lastUpload)
 			} else {
 				l = bestLane(lanes, len(p.data))
 			}
@@ -323,13 +346,16 @@ func (s *bondSession) run(first *bondLane) {
 			// Keep queue space for ACKs and never block the session loop.
 			if l == nil && i == base && !p.at.IsZero() {
 				for _, peer := range lanes {
-					if len(peer.out) < bondWindow && (l == nil || peer.rtt < l.rtt) {
+					if (p.original == nil || !time.Now().Before(peer.retryAfter)) && len(peer.out) < bondWindow && (l == nil || peer.rtt < l.rtt) {
 						l = peer
 					}
 				}
 			}
 			if l == nil {
 				break
+			}
+			if s.f != nil && len(p.data) > 0 {
+				lastUpload = l
 			}
 			p.at = time.Now()
 			p.lane = l
@@ -380,11 +406,41 @@ func (s *bondSession) run(first *bondLane) {
 			next++
 			sentFin = len(c.data) == 0
 		case now := <-tick.C:
+			if drain != nil && max(s.f.upload.Load(), s.f.download.Load()) >= 512<<10 {
+				drain()
+				drain = nil
+			}
+			if hi > lo {
+				old := send.UploadPaths
+				pressure := next-base >= bondWindow/2 || len(input) == cap(input) || lastUpload != nil && laneFull(lastUpload)
+				send.UploadPaths = trial.step(now, old, lo, hi, len(lanes), pressure)
+				if old != send.UploadPaths {
+					s.f.laneChanged(fmt.Sprintf("自动上传路径上限 %d → %d", old, send.UploadPaths))
+				}
+			}
+			if send.Upload == "adaptive" && send.UploadPaths > 1 && next > base {
+				select {
+				case s.demand <- send.UploadPaths:
+				default:
+				}
+			}
+			if s.f != nil && len(lanes) > 1 {
+				if head := pending[base]; head != nil {
+					stalled := head.lane
+					if head.retryHead(lanes, now) && s.f.route != nil && s.f.route.stats != nil {
+						m := s.f.route.stats
+						m.Lock()
+						m.bondQualityLocked(stalled.host, now.Unix()).retryAfter = stalled.retryAfter
+						m.Unlock()
+						s.f.laneChanged(stalled.host + " 上传无进展，重发首个未确认块")
+					}
+				}
+			}
 			if len(lanes) == 0 && now.Sub(emptySince) > 12*time.Second {
 				return
 			}
 			for _, p := range pending {
-				if p.lane != nil && len(lanes) == 1 && s.f != nil && now.Sub(p.at) > 2*time.Second && p.lane.tier(now) == 4 {
+				if p.lane != nil && len(lanes) == 1 && s.f != nil && now.Sub(p.lane.progress) >= uploadStall && p.lane.tier(now) == 4 {
 					select {
 					case s.f.boost <- struct{}{}:
 					default:
@@ -411,26 +467,38 @@ func (s *bondSession) run(first *bondLane) {
 			}
 			if e.ack {
 				p := pending[e.seq]
-				if p == nil || p.lane != l {
+				if p == nil || p.lane != l && p.original != l {
 					continue
 				}
-				elapsed := max(time.Since(p.at), time.Millisecond)
-				l.rtt = (7*l.rtt + elapsed) / 8
-				if len(p.data) > 0 && time.Since(l.reported) >= 500*time.Millisecond {
-					l.reported = time.Now()
-					l.timing.observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
-					if s.f != nil && s.f.route != nil && s.f.route.stats != nil {
-						stats := s.f.route.stats
-						stats.Lock()
-						stats.bondQualityLocked(l.host, l.reported.Unix()).observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
-						stats.Unlock()
+				// A barrier ACK can arrive on either copy. Return credit exactly
+				// once to the current sender, never sample ambiguous retransmission RTTs.
+				if p.original == nil {
+					elapsed := max(time.Since(p.at), time.Millisecond)
+					l.rtt = (7*l.rtt + elapsed) / 8
+					if len(p.data) > 0 && time.Since(l.reported) >= 500*time.Millisecond {
+						l.reported = time.Now()
+						l.timing.observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
+						if s.f != nil && s.f.route != nil && s.f.route.stats != nil {
+							stats := s.f.route.stats
+							stats.Lock()
+							stats.bondQualityLocked(l.host, l.reported.Unix()).observeRTT(l.reported.Unix(), elapsed.Seconds()*1000)
+							stats.Unlock()
+						}
+					}
+					if len(p.data) > 1024 {
+						l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()
 					}
 				}
-				if len(p.data) > 1024 {
-					l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()
+				if hi > lo {
+					trial.bytes += len(p.data)
 				}
 				l.progress = time.Now()
-				l.inFlight -= len(p.data)
+				if p.original == nil {
+					l.adjustCredit(l.progress, len(p.data))
+				}
+				if p.lane != nil {
+					p.lane.inFlight -= len(p.data)
+				}
 				if len(p.data) >= 2048 {
 					l.ackBytes += int64(len(p.data))
 					l.lastAck = time.Now()
@@ -487,7 +555,14 @@ var errSessionEnded = errors.New("聚合会话已结束")
 func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
 	conn.SetDeadline(time.Now().Add(20 * time.Second))
 	var h bondHello
-	if readFrame(conn, &h) != nil || len(h.ID) != 64 || len(h.Host) > 255 || h.Host == "" || targets[h.Route] == "" {
+	if readFrame(conn, &h) != nil {
+		return
+	}
+	if h.Probe == probeVersion && h.ID == "" && h.Route == "" {
+		serveExitProbe(conn)
+		return
+	}
+	if len(h.ID) != 64 || len(h.Host) > 255 || h.Host == "" || targets[h.Route] == "" {
 		return
 	}
 
@@ -635,8 +710,7 @@ func (w *warmLane) discard(c net.Conn) {
 		go c.Close()
 	}
 }
-func (p *pool) warmBond(roots *x509.CertPool) {
-	w := &p.warm
+func (p *pool) warmBond(roots *x509.CertPool, w *warmLane) {
 	w.Lock()
 	lease := p.client.lease
 	if w.transport.ready() || w.conn != nil || w.filling != nil || lease == nil || lease.ctx.Err() != nil || time.Since(w.started) < 4*time.Second || time.Since(w.failed) < 30*time.Second {
@@ -650,7 +724,7 @@ func (p *pool) warmBond(roots *x509.CertPool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(lease.ctx, 8*time.Second)
 		defer cancel()
-		c, err := p.openBond(ctx, roots)
+		c, err := p.openBond(ctx, roots, w)
 		w.Lock()
 		defer w.Unlock()
 		w.filling = nil
@@ -701,15 +775,22 @@ func (w *warmLane) take(ctx context.Context) (net.Conn, error) {
 func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) (*bondLane, error) {
 	ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
-	c, err := p.warm.take(ctx)
+	w := &p.warm
+	if h.dedicated {
+		w = &p.bulkWarm
+	}
+	c, err := w.take(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if c == nil {
-		c, err = p.openBond(ctx, roots)
+		c, err = p.openBond(ctx, roots, w)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if stream, ok := c.(*pooledStream); ok && h.dedicated {
+		stream.drain = nil
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
@@ -764,7 +845,7 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	if _, err = rand.Read(id[:]); err != nil {
 		return false
 	}
-	h := bondHello{Packed: r.Compress, Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
+	h := bondHello{dedicated: large || r.stats.uploadUntil.Load() > time.Now().Unix(), Packed: r.Compress, Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
 	if h.Route == "" {
 		h.Route = r.Name
 	}
@@ -797,9 +878,12 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 		h.Reserve = defaults.overlay(stable.tuning).Reserve
 	}
 	if r.Policy.Mode != "off" && r.Policy.Traffic != "small" {
+		if !h.dedicated && r.Policy.Upload == "adaptive" {
+			primary.warmBond(roots, &primary.bulkWarm)
+		}
 		for _, p := range candidates[1:] {
 			if p.BulkRole != roleBackup {
-				p.warmBond(roots)
+				p.warmBond(roots, &p.bulkWarm)
 			}
 		}
 	}
@@ -833,12 +917,13 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 	f.mu.Unlock()
 	s := newBond(ctx, counted{true, nil, f, local, r.stats}, f)
 	h.Join = true
+	h.dedicated = true
 	go s.managePaths(ctx, roots, h, first, candidates, boost, large, peers...)
 	s.run(first)
-	if r.Policy.Traffic != "small" && r.Policy.Mode != "off" && f.download.Load() >= 256<<10 && ctx.Err() == nil {
+	if r.Policy.Traffic != "small" && r.Policy.Mode != "off" && max(f.download.Load(), f.upload.Load()) >= 256<<10 && ctx.Err() == nil {
 		for _, p := range candidates {
 			if p.BulkRole != roleBackup {
-				p.warmBond(roots)
+				p.warmBond(roots, &p.bulkWarm)
 			}
 		}
 	}

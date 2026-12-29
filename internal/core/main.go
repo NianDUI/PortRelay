@@ -306,14 +306,7 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 		if _, err := conn.Write([]byte{0}); err != nil {
 			return
 		}
-		for i := 1; i <= uploadBlocks; i++ {
-			if _, err := io.CopyN(io.Discard, conn, uploadBlock); err != nil {
-				return
-			}
-			if _, err := conn.Write([]byte{byte(i)}); err != nil {
-				return
-			}
-		}
+		receiveUpload(conn)
 		return
 	}
 	if string(name) == speedRoute {
@@ -353,12 +346,14 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 }
 
 type routeState struct {
+	network            string
 	tcpEntry, udpEntry entryHistory
 	links              atomic.Pointer[linkReport]
 	udpHistory         sync.Map
 	udpCursor          atomic.Uint64
 	route
-	directState atomic.Pointer[directHealth]
+	directState   atomic.Pointer[directHealth]
+	recoverDirect func(*directHealth, time.Duration)
 
 	penalty time.Duration
 	stats   *metrics
@@ -461,16 +456,9 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 	health := r.directState.Load()
 	tryDirect := r.Policy.Direct != "relay" && (r.Direct != "" || r.Alternate != "")
 	retry := tryDirect && r.Policy.Direct != "only" && health != nil && !health.retryAt.IsZero()
-	probe := retry && len(r.pools) > 0
 	if retry {
-		tryDirect = health.ready(time.Now())
-	}
-	if tryDirect && probe {
-		tryDirect = health.retrying.CompareAndSwap(false, true)
-		if tryDirect && health != r.directState.Load() {
-			health.retrying.Store(false)
-			tryDirect = false
-		}
+		// The mapping owns the recovery worker. A business dial never waits for it.
+		tryDirect = r.recoverDirect == nil && health.ready(time.Now())
 	}
 	if tryDirect {
 		directTimeout, retryAfter := c.directTimeout, c.retryAfter
@@ -481,10 +469,6 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 			retryAfter, _ = time.ParseDuration(r.RetryAfter)
 		}
 		remote, label, err := c.dialDirect(ctx, r, directTimeout)
-		if probe && err == nil {
-			// Release after publishing the next health state, or on connection close.
-			defer health.retrying.Store(false)
-		}
 		if err == nil {
 			defer remote.Close()
 			if r.Policy.Direct != "only" && len(r.pools) > 0 {
@@ -500,18 +484,12 @@ func (c *client) forward(ctx context.Context, local net.Conn, r *routeState) {
 			return
 		}
 		if ctx.Err() != nil {
-			if probe {
-				health.retrying.Store(false)
-			}
 			return
 		}
 		if r.Policy.Direct != "only" && r.failDirect(health, time.Now(), retryAfter) {
 			log.Printf("%s 直连连续失败，%s 后允许重试: %v", name, health.backoff(retryAfter), err)
 		} else {
 			log.Printf("%s 本次直连失败: %v", name, err)
-		}
-		if probe {
-			health.retrying.Store(false)
 		}
 	}
 

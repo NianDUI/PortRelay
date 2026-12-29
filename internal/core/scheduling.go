@@ -477,6 +477,9 @@ func (r *routeState) distribute(list []*pool, large bool) {
 // when the first path is not the selected one, or delivery stops progressing.
 func (f *flow) expandUpload() bool {
 	p := f.route.Policy
+	if p.Upload == "adaptive" {
+		return false
+	}
 	return p.UploadPaths != 1 || p.UploadNode != "" && p.UploadNode != "auto" && f.node != nil && f.node.Host != p.UploadNode
 }
 func (f *flow) preview(now time.Time) {
@@ -529,6 +532,27 @@ func (f *flow) preview(now time.Time) {
 			}
 		}
 	}
+}
+
+// When both directions are hot, compare recent payload instead of letting
+// an older download prediction suppress every subsequent upload.
+func (m *metrics) predictUpload(now int64) bool {
+	if m.uploadUntil.Load() <= now {
+		return false
+	}
+	if m.holdUntil() <= now {
+		return true
+	}
+	m.Lock()
+	defer m.Unlock()
+	var up, down int64
+	for _, b := range m.window {
+		if b.sec >= now-2 && b.sec <= now {
+			up += b.up
+			down += b.bytes - b.up
+		}
+	}
+	return up >= 64<<10 && up > down
 }
 
 // The configured hold is an upper bound. One quiet period ends the

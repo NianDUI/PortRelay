@@ -19,8 +19,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>PortRelay</string>
 <key>CFBundleName</key><string>PortRelay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.19</string>
-<key>CFBundleVersion</key><string>43</string>
+<key>CFBundleShortVersionString</key><string>1.2.20</string>
+<key>CFBundleVersion</key><string>44</string>
 <key>CFBundleIconFile</key><string>PortRelay.icns</string>
 <key>LSUIElement</key><true/>
 </dict></plist>

@@ -241,12 +241,16 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 		}
 		override := r.Policy.tuning
 		r.Policy = c.Policy.merge(r.Policy)
+		key := ""
+		if r.Policy.Download == "bond" && r.tcp() {
+			key = exitID(r.Policy.ExitCert)
+		}
 		eligible := make([]*pool, 0, len(pools))
 		for _, p := range pools {
 			if p.Type != "tcp" || (r.tcp() && p.Route == r.Name) {
 				node := p.relay
 				node.tuning = node.tuning.overlay(override)
-				eligible = append(eligible, &pool{pin: p.pin, relay: node, client: p.client, meter: p.meter})
+				eligible = append(eligible, &pool{exitKey: key, pin: p.pin, relay: node, client: p.client, meter: p.meter})
 			}
 		}
 		if r.udp() && !r.Disabled && enabled == 0 && (r.Policy.Direct == "relay" || r.Direct == "" && r.Alternate == "") {
@@ -281,10 +285,10 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 			packets[r.Listen] = u
 		}
 		stats := &metrics{}
-		if old.state != nil && old.state.Name == r.Name && old.state.ServerRoute == r.ServerRoute && old.state.Direct == r.Direct && old.state.Alternate == r.Alternate {
+		if old.state != nil && old.state.network == m.network && old.state.Policy.ExitCert == r.Policy.ExitCert && old.state.Name == r.Name && old.state.ServerRoute == r.ServerRoute && old.state.Direct == r.Direct && old.state.Alternate == r.Alternate {
 			stats = old.state.stats
 		}
-		next[r.Listen] = mapping{packets: u, listener: l, state: &routeState{route: r, stats: stats, pools: eligible, penalty: penalty}}
+		next[r.Listen] = mapping{packets: u, listener: l, state: &routeState{network: m.network, route: r, stats: stats, pools: eligible, penalty: penalty}}
 	}
 	if persist {
 		if err = save(m.path, c); err != nil {
@@ -311,6 +315,12 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
+	for _, e := range next {
+		r := e.state
+		if r != nil && e.listener != nil && len(r.pools) > 0 && r.Policy.Direct == "prefer" {
+			r.recoverDirect = func(h *directHealth, interval time.Duration) { go base.probeDirect(ctx, r, h, interval) }
+		}
+	}
 	m.checkContext = ctx
 	m.nextProbe = time.Now().Add(time.Minute)
 	m.sampleWake = make(chan struct{}, 1)
@@ -359,6 +369,19 @@ func (m *manager) applyRuntime(c config, persist, paused bool) error {
 			go l.run(p.client, interval)
 		} else if len(p.client.endpoints) > 1 {
 			go p.client.rotate(ctx, interval)
+		}
+	}
+	// Prime one authenticated stream per adaptive mapping without dialing a target.
+	for _, e := range next {
+		r := e.state
+		if e.listener == nil || r.Policy.Download != "bond" || r.Policy.Upload != "adaptive" || r.Policy.Mode == "off" || r.Policy.Direct == "only" {
+			continue
+		}
+		order := r.plan(0, false, false).nodes
+		if len(order) > 0 && order[0].client.lease != nil {
+			if roots, err := exitRoots(r.Policy.ExitCert); err == nil {
+				order[0].warmBond(roots, &order[0].warm)
+			}
 		}
 	}
 	if persist {

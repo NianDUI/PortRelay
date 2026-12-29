@@ -1,0 +1,104 @@
+package core
+
+import "time"
+
+func (p policy) uploadRange() (int, int) {
+	if p.Upload != "adaptive" || p.Mode == "off" || p.Traffic == "small" {
+		return p.UploadPaths, p.UploadPaths
+	}
+	hi := p.Paths
+	if hi == 0 {
+		hi = 3
+	}
+	if p.UploadMax > 0 {
+		hi = min(hi, p.UploadMax)
+	}
+	return max(1, p.UploadMin), hi
+}
+
+// The session loop owns the controller. Test one extra path at a time;
+// measure only bytes acknowledged by the exit, not queued application data.
+type uploadTrial struct {
+	start, hold time.Time
+	bytes       int
+	backlog     int
+	baseline    float64
+}
+
+func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bool) int {
+	if a.start.IsZero() {
+		a.start = now
+		return paths
+	}
+	if pressure {
+		a.backlog++
+	}
+	dt := now.Sub(a.start)
+	if dt < 2*time.Second {
+		return paths
+	}
+	rate := float64(a.bytes) / dt.Seconds()
+	busy := a.backlog >= 4
+	a.start, a.bytes, a.backlog = now, 0, 0
+	if !busy && rate < 32<<10 {
+		a.baseline = 0
+		return lo
+	}
+	if a.baseline > 0 {
+		if active < paths || rate < a.baseline*1.1 {
+			a.baseline = 0
+			a.hold = now.Add(12 * time.Second)
+			return max(lo, paths-1)
+		}
+		a.baseline = 0
+	}
+	if !busy {
+		return max(lo, paths-1)
+	}
+	if rate > 0 && paths < hi && active >= paths && !now.Before(a.hold) {
+		a.baseline = rate
+		return paths + 1
+	}
+	return paths
+}
+
+// Increase credit gradually up to the measured bandwidth-delay product.
+// Back off once per RTT during sustained delay rather than once per block.
+func (l *bondLane) adjustCredit(now time.Time, n int) {
+	if l.credit == 0 || n < 1024 {
+		return
+	}
+	if l.timing.Slow {
+		if !now.Before(l.reduceAfter) {
+			l.credit = max(4*bondBlock, l.credit*0.7)
+			l.reduceAfter = now.Add(max(l.rtt, 500*time.Millisecond))
+		}
+		return
+	}
+	target := min(float64(bondWindow*bondBlock), max(6*bondBlock, 2*l.rate*l.rtt.Seconds()+2*bondBlock))
+	if l.credit < target {
+		l.credit = min(target, l.credit+float64(n)/4)
+	} else {
+		l.credit += .03 * (target - l.credit)
+	}
+}
+
+// Only resend the oldest unconfirmed data block, once. The exit de-duplicates
+// by session sequence. A stalled lane remains available for downloads.
+func (p *pendingBlock) retryHead(lanes map[string]*bondLane, now time.Time) bool {
+	l := p.lane
+	if l == nil || p.original != nil || len(p.data) == 0 || now.Sub(p.at) < max(uploadStall, 3*l.rtt) || l.tier(now) != 4 {
+		return false
+	}
+	for _, other := range lanes {
+		if other == l || other.tier(now) == 4 || now.Before(other.retryAfter) || len(other.out) >= bondWindow {
+			continue
+		}
+		l.inFlight -= len(p.data)
+		l.retryAfter = now.Add(15 * time.Second)
+		p.lane = nil
+		p.original = l
+		return true
+	}
+	return false
+}

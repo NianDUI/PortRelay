@@ -74,7 +74,6 @@ func (c *client) dialDirect(parent context.Context, r *routeState, limit time.Du
 // Only one failure per concurrent wave counts. A successful dial replaces the
 // snapshot, so older timeouts cannot put a recovered route back on cooldown.
 type directHealth struct {
-	retrying          atomic.Bool
 	failedAt, retryAt time.Time
 }
 
@@ -102,7 +101,13 @@ func (r *routeState) failDirect(previous *directHealth, now time.Time, interval 
 			next.retryAt = now.Add(previous.backoff(interval))
 		}
 	}
-	return r.directState.CompareAndSwap(previous, next) && !next.retryAt.IsZero()
+	if !r.directState.CompareAndSwap(previous, next) || next.retryAt.IsZero() {
+		return false
+	}
+	if r.recoverDirect != nil {
+		r.recoverDirect(next, interval)
+	}
+	return true
 }
 
 // Watch only the first TLS ClientHello record. Arbitrary TCP uploads may never
@@ -179,9 +184,66 @@ func (d *directReply) Write(b []byte) (int, error) {
 			next := &directHealth{failedAt: now, retryAt: now.Add(delay)}
 			if d.route.directState.CompareAndSwap(d.previous, next) {
 				d.previous = next
+				if d.route.recoverDirect != nil {
+					d.route.recoverDirect(next, d.retry)
+				}
 				log.Printf("%s 直连 %s 发出 TLS ClientHello 后 %s 无下行，新连接在 %s 内优先中转", d.route.Name, d.RemoteAddr(), d.wait, delay)
 			}
 		})
 	}
 	return n, err
+}
+
+// Probe TCP reachability twice on the same route generation. Never replay
+// payload or manufacture an application handshake. TLS reply checks still
+// apply to the first real connection after recovery.
+func (c *client) probeDirect(ctx context.Context, r *routeState, h *directHealth, interval time.Duration) {
+	limit := c.directTimeout
+	if r.DirectTimeout != "" {
+		limit, _ = time.ParseDuration(r.DirectTimeout)
+	}
+	for r.directState.Load() == h {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(h.retryAt)):
+		}
+		if r.directState.Load() != h || ctx.Err() != nil {
+			return
+		}
+		label := ""
+		for i := 0; i < 2; i++ {
+			if i > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+			conn, via, err := c.dialDirect(ctx, r, limit)
+			if err != nil {
+				break
+			}
+			conn.Close()
+			if i == 0 {
+				label = via
+				continue
+			}
+			if label == via && ctx.Err() == nil {
+				if r.directState.CompareAndSwap(h, &directHealth{}) {
+					log.Printf("%s %s 后台探测连续成功，恢复直连", r.Name, via)
+				}
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		next := &directHealth{failedAt: now, retryAt: now.Add(h.backoff(interval))}
+		if !r.directState.CompareAndSwap(h, next) {
+			return
+		}
+		h = next
+	}
 }

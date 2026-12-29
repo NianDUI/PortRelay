@@ -135,7 +135,8 @@ const (
 	backupSchema         = 1
 	compressionSchema    = 2
 	uploadSchema         = 3
-	currentProfileSchema = uploadSchema
+	adaptiveSchema       = 4
+	currentProfileSchema = adaptiveSchema
 )
 
 func (q syncReq) writerSchema() int {
@@ -176,6 +177,17 @@ func (d registry) checkWriterSchema(q syncReq) error {
 		return nil
 	}
 	current := d.current().Profile.Config
+	if schema < adaptiveSchema {
+		has := func(p policy) bool { return p.Upload != "" || p.UploadMin != 0 || p.UploadMax != 0 }
+		if has(current.Policy) {
+			return fmt.Errorf("共享配置含自动上传策略，请升级核心")
+		}
+		for _, r := range current.Routes {
+			if has(r.Policy) {
+				return fmt.Errorf("共享映射含自动上传策略，请升级核心")
+			}
+		}
+	}
 	if schema < uploadSchema {
 		if current.Policy.UploadPaths != 0 || current.Policy.UploadNode != "" {
 			return fmt.Errorf("共享配置已启用上传调度，请升级本机核心后再上传")

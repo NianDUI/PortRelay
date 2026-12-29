@@ -3,11 +3,13 @@ package core
 import (
 	"context"
 	"crypto/x509"
+	"math"
 	"slices"
 	"time"
 )
 
 const quietPeriod = 5 * time.Second
+const uploadStall = 2 * time.Second
 
 // Keep measured capacity as the long-term share. Live ACKs bound the
 // outstanding window, so a congested fast path cannot hold up every writer.
@@ -70,12 +72,15 @@ func laneFull(l *bondLane) bool {
 		// Avoid shrinking a high-RTT path's window on its first delayed ACKs.
 		window = max(window, min(32*bondBlock, l.share*125000*min(.45, l.rtt.Seconds())))
 	}
+	if l.credit > 0 {
+		window = l.credit
+	}
 	return len(l.out) >= bondWindow || float64(l.inFlight) >= window
 }
 
 // Rank before checking the window. A full window alone must not spill an
 // upload onto an extra path. Control frames and exit downloads are independent.
-func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time) *bondLane {
+func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, current *bondLane) *bondLane {
 	if len(lanes) == 1 {
 		return bestLane(lanes, n)
 	}
@@ -91,10 +96,15 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time) *bon
 	}
 	for _, l := range lanes {
 		t := l.tier(now)
+		// Match the single-lane recovery timer. A short ACK gap should not
+		// move a block to a slow helper just because it joined for downloads.
+		if t == 4 && p.UploadPaths == 1 && l.preferred && now.Sub(l.progress) < uploadStall {
+			t = 0
+		}
 		if t < 4 {
 			// Explicit upload preferences outrank download roles. In automatic
 			// single-path mode use fresh upload weights across ordinary roles.
-			if p.UploadPaths == 1 && l.role != roleBackup && !l.preferred && l.measuredUpload {
+			if (p.Upload == "adaptive" || p.UploadPaths == 1 && l.measuredUpload) && l.role != roleBackup && !l.preferred {
 				t = 0
 			}
 			if now.Before(l.retryAfter) || l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
@@ -114,6 +124,15 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time) *bon
 			w = min(w, max(.05, l.rate/125000))
 		}
 		w /= max(1, l.rtt.Seconds()/.5)
+		// In single-path mode, avoid moving a healthy burst between close
+		// peers on every ACK. A preferred lane still wins the comparison.
+		if limit == 1 && l == current && t < 4 {
+			if l.inFlight > 0 {
+				w = math.Inf(1)
+			} else {
+				w *= 1.2
+			}
+		}
 		if l.preferred && t < 4 {
 			w *= 3
 		}
@@ -242,6 +261,10 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		}
 	}
 	primary := candidates[0]
+	// Do not tear down a healthy upload primary after the download cools.
+	if lo, _ := r.Policy.uploadRange(); lo == 1 && first.preferred && !time.Now().Before(first.retryAfter) && (r.Policy.SmallNode == "" || r.Policy.SmallNode == "auto") {
+		stable = primary
+	}
 	active := map[*pool]*bondLane{primary: first}
 	remaining := append([]*pool(nil), candidates...)
 	for _, p := range extra {
@@ -271,6 +294,8 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 	}
 	monitor(primary, first)
 	until := time.Time{}
+	var upUntil time.Time
+	uploadCount := 0
 	wasBulk := large
 	if large {
 		until = time.Now().Add(quietPeriod)
@@ -282,7 +307,8 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			return
 		}
 		now := time.Now()
-		bulk := fixed || now.Before(until)
+		download := fixed || now.Before(until)
+		bulk := download || now.Before(upUntil)
 		wasBulk = wasBulk || bulk
 		s.f.bulk.Store(bulk)
 		// Make before break. If the stable route is absent, keep a survivor.
@@ -307,12 +333,18 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		next := time.Time{}
 		if bulk && !fixed {
 			next = until
+			if !download {
+				next = upUntil
+			}
 		}
 		limit := r.Policy.Paths
 		if limit == 0 {
 			limit = 3
 		}
-		if bulk && limit < 8 && len(remaining) > limit && r.Policy.Large == "bandwidth" && r.Policy.Mode != "off" {
+		if bulk && !download {
+			limit = min(limit, uploadCount)
+		}
+		if download && limit < 8 && len(remaining) > limit && r.Policy.Large == "bandwidth" && r.Policy.Mode != "off" {
 			if !now.Before(nextReview) {
 				nextReview = now.Add(10 * time.Second)
 				if len(active) == limit && len(dialing) == 0 {
@@ -389,6 +421,8 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		case <-s.ctx.Done():
 			return
 		case <-wake:
+		case uploadCount = <-s.demand:
+			upUntil = time.Now().Add(quietPeriod)
 		case <-boost:
 			until = time.Now().Add(quietPeriod)
 		case res := <-ended:

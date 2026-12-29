@@ -229,7 +229,14 @@ function results(n,s){
  const rate=n.mbps?mb(n.mbps)+' 配置':x.mbps?(failed?'上次 ':'')+mb(x.mbps)+(age?' · '+age:''):tcp&&x.peak?'观测 '+mb(x.peak):'未测速'
  const label=check?.at?check.at+' · '+(check.error?'失败':check.ms+' ms'):'未检测'
  const upload=x.uploadMbps?'↑ '+mb(x.uploadMbps)+' · '+new Date(x.uploadAt*1000).toLocaleString():''
- const detail=[upload,tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',!n.mbps&&x.mbps&&x.sampleWeight<1?'测速权重 '+Math.round(x.sampleWeight*100)+'%':''].filter(Boolean)
+ const exits=Object.entries(s.rows||{}).flatMap(([addr,r])=>{
+ const v=r.exitSpeeds?.[n.host]
+ if(!v)return []
+ if(v.Unsupported)return [addr+' · 聚合出口未协商测速，沿用中转测速']
+ const fail=v.FailedAt>=v.At&&v.FailedAt?'最近探测未完成或出口不支持 · ':''
+ return [addr+' 至聚合出口 · '+fail+(v.At?'↓ '+mb(v.Down)+' · ↑ '+mb(v.Up)+' · 往返 '+v.RTT.toFixed(1)+' ms · 抖动 '+v.Jitter.toFixed(1)+' ms · '+new Date(v.At*1000).toLocaleString():'暂无测速')]
+ })
+ const detail=[...exits,upload,tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',!n.mbps&&x.mbps&&x.sampleWeight<1?'测速权重 '+Math.round(x.sampleWeight*100)+'%':''].filter(Boolean)
  return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc((tcp?'TCP ':'')+label)+' · <strong>'+esc(upload?'↓ '+rate+' · ↑ '+mb(x.uploadMbps):rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
 }
 function speedButton(n,s){
@@ -240,7 +247,7 @@ async function measure(host){
  const node=state.config.relays?.find(n=>n.host===host)
  const mode=state.externalModes?.[host]
  if(mode==='invalid'){alert('请检查本机 speed-helper.json 文件格式');return}
- const tip=node?.type==='tcp'?mode==='https'?'通过该节点的固定端口向本机配置的 HTTPS 服务请求 256 KiB 数据，验证服务证书。':'临时启动 mihomo，读取本机 FlClash 中与节点匹配的 VLESS 配置，通过 PortRelay 访问 Cloudflare 下载 256 KiB 测试数据。':'逐台测速，每台最多下载 8 MiB、上传 512 KiB。旧节点仅测下载。'
+ const tip=node?.type==='tcp'?mode==='https'?'通过该节点的固定端口向本机配置的 HTTPS 服务请求 256 KiB 数据，验证服务证书。':'临时启动 mihomo，读取本机 FlClash 中与节点匹配的 VLESS 配置，通过 PortRelay 访问 Cloudflare 下载 256 KiB 测试数据。':'逐台测速，每台最多下载 8 MiB、上传 512 KiB，另对每个聚合出口下载 256 KiB、上传 512 KiB。旧节点仅测下载。'
  if(!confirm(tip+' 继续吗？'))return
  try{await command('/api/speed?host='+encodeURIComponent(host)+'&mode='+encodeURIComponent(mode||''));await refresh()}
  catch(e){$('toast').textContent=e.message;setTimeout(()=>$('toast').textContent='',4000)}

@@ -69,7 +69,7 @@ func TestUploadSchedule(t *testing.T) {
 	b := newLane(nil, bondHello{Host: "b", Mbps: 8}, nil)
 	lanes := map[string]*bondLane{"a": a, "b": b}
 	p := policy{UploadPaths: 1}
-	pick := func() *bondLane { return uploadLane(lanes, bondBlock, p, now) }
+	pick := func() *bondLane { return uploadLane(lanes, bondBlock, p, now, nil) }
 	if pick() != b {
 		t.Fatal("auto")
 	}
@@ -83,7 +83,15 @@ func TestUploadSchedule(t *testing.T) {
 	if pick() != nil {
 		t.Fatal("spilled through a full window")
 	}
-	now = now.Add(3 * time.Second)
+	now = now.Add(1500 * time.Millisecond)
+	if pick() != nil {
+		t.Fatal("brief ACK gap switched a full upload window")
+	}
+	a.inFlight = bondBlock
+	if pick() != a {
+		t.Fatal("short ACK gap moved upload to a helper")
+	}
+	now = now.Add(1500 * time.Millisecond)
 	if pick() != b {
 		t.Fatal("stalled")
 	}
@@ -151,5 +159,94 @@ func TestDirectBackoff(t *testing.T) {
 			t.Fatal(s, next.retryAt.Sub(now))
 		}
 		now = next.retryAt
+	}
+}
+
+func TestUploadFirstDuringDownload(t *testing.T) {
+	now := time.Now().Unix()
+	makeNode := func(name string, role bulkRole, down, up float64) *pool {
+		return &pool{relay: relay{Host: name, BulkRole: role, tuning: defaults}, meter: &capacity{sample: measurement{Mbps: down, UploadMbps: up, At: now, UploadAt: now}}}
+	}
+	main, assist := makeNode("download", roleMain, 100, 1), makeNode("upload", roleAssist, 2, 40)
+	p := policy{Download: "bond", Large: "bandwidth", LargeNode: "auto", UploadNode: assist.Host, UploadPaths: 1, Traffic: "auto", Threshold: 8, tuning: defaults}
+	r := &routeState{route: route{Policy: p}, pools: []*pool{main, assist}, stats: &metrics{}}
+	r.stats.hotUntil.Store(now + 5)
+	check := func(want *pool) {
+		t.Helper()
+		for _, dial := range []bool{false, true} {
+			plan := r.plan(0, false, dial)
+			if plan.nodes[0] != want || !plan.large {
+				t.Fatalf("first=%s want=%s large=%t %s", plan.nodes[0].Host, want.Host, plan.large, plan.reason)
+			}
+		}
+	}
+	check(assist)
+	r.Policy.LargeNode = main.Host
+	check(main)
+	r.Policy.LargeNode = "auto"
+	r.stats.health(assist.Host, false)
+	check(main)
+	r.stats.health(assist.Host, true)
+	r.Policy.UploadNode = "auto"
+	r.stats.uploadUntil.Store(now + 5)
+	check(main)
+	r.stats.add(now, 256<<10, true)
+	check(assist)
+	r.stats.add(now, 512<<10, false)
+	check(main)
+	if r.stats.predictUpload(now + 6) {
+		t.Fatal("stale upload")
+	}
+}
+
+func TestUploadStickyFallback(t *testing.T) {
+	now := time.Now()
+	a := newLane(nil, bondHello{Host: "a", Mbps: 10}, nil)
+	b := newLane(nil, bondHello{Host: "b", Mbps: 11}, nil)
+	lanes := map[string]*bondLane{"a": a, "b": b}
+	pick := func() *bondLane { return uploadLane(lanes, bondBlock, policy{UploadPaths: 1}, now, a) }
+	if pick() != a {
+		t.Fatal("small score change switched path")
+	}
+	b.share = 15
+	if pick() != b {
+		t.Fatal("missed a faster path between bursts")
+	}
+	a.progress = now
+	a.inFlight = bondBlock
+	if pick() != a {
+		t.Fatal("split a healthy burst")
+	}
+	b.preferred = true
+	if pick() != b {
+		t.Fatal("ignored returning preferred path")
+	}
+	b.preferred = false
+	now = now.Add(3 * time.Second)
+	if pick() != b {
+		t.Fatal("stalled path remained sticky")
+	}
+	delete(lanes, "a")
+	if pick() != b {
+		t.Fatal("detached path")
+	}
+}
+func TestUploadAsymmetricPressure(t *testing.T) {
+	p := pool{relay: relay{tuning: defaults}}
+	u := utilization{Limit: 2, UploadLimit: 40, Up: 4, Forced: true}
+	if !p.uploadReady(u) {
+		t.Fatal("light upload compared with downlink")
+	}
+	u.Down = 2
+	if p.uploadReady(u) {
+		t.Fatal("downlink saturated")
+	}
+	u.Up, u.Down = 30, 0
+	if p.uploadReady(u) {
+		t.Fatal("uplink saturated")
+	}
+	u.Up, u.UploadLimit = 4, 0
+	if p.uploadReady(u) {
+		t.Fatal("forced without uplink sample")
 	}
 }

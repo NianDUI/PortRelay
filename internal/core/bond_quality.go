@@ -123,9 +123,15 @@ func (r *routeState) openMeasuredLane(ctx context.Context, p *pool, roots *x509.
 			}
 			r.stats.Unlock()
 		}
+		if u.Exit != nil {
+			lane.share *= u.Exit.score()
+		}
 		lane.rate = lane.share * 125000
+		if r.Policy.Mode != "off" {
+			lane.credit = min(24*bondBlock, max(6*bondBlock, lane.rate*.35))
+		}
 		lane.reserve = 0
-		lane.preferred = p.Host == r.Policy.UploadNode && !u.degraded && !u.Forced && u.Penalty < .25
+		lane.preferred = p.Host == r.Policy.UploadNode && p.uploadReady(u)
 	}
 	if ctx.Err() == nil {
 		r.stats.bondAttempt(p.Host, start, err)

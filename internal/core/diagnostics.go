@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -27,8 +28,9 @@ type hourly struct {
 	Mbps            float64
 }
 type profileQuality struct {
-	CheckedAt     int64 `json:",omitempty"`
-	CheckFailures int   `json:",omitempty"`
+	Exits         map[string]exitSpeed `json:",omitempty"`
+	CheckedAt     int64                `json:",omitempty"`
+	CheckFailures int                  `json:",omitempty"`
 	History       [24]hourly
 	Speed         measurement
 	Probe         diagnostic
@@ -75,7 +77,7 @@ func (m *manager) loadQuality() {
 func (m *manager) restoreQuality() {
 	now := time.Now().Unix()
 	for host, s := range m.qualityLog[m.network] {
-		b := &capacity{sample: s.Speed, probe: s.Probe}
+		b := &capacity{exits: maps.Clone(s.Exits), sample: s.Speed, probe: s.Probe}
 		// Hourly totals are useful for display but cannot establish freshness
 		// on their own. Older files without CheckedAt await a new check.
 		if s.CheckedAt > 0 && now >= s.CheckedAt && now-s.CheckedAt < 600 {
@@ -141,6 +143,7 @@ func (m *manager) noteQuality(p *pool, ob *observation) {
 		x.CheckFailures = p.meter.checkFailures
 	}
 	x.Speed = p.meter.sample
+	x.Exits = maps.Clone(p.meter.exits)
 	x.Probe = p.meter.probe
 	p.meter.Unlock()
 	if x.Speed.At/3600 == now {

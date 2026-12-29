@@ -125,6 +125,7 @@ type pooledStream struct {
 	once    sync.Once
 	reused  bool
 	release func()
+	drain   func()
 }
 
 func (c *pooledStream) Close() error {
@@ -157,7 +158,13 @@ func (t *bondTransport) stream(ctx context.Context, link *muxLink, reused bool) 
 			t.release(link, true)
 			return nil, r.err
 		}
-		return &pooledStream{Conn: r.conn, reused: reused, release: func() { t.release(link, false) }}, nil
+		return &pooledStream{Conn: r.conn, reused: reused, drain: func() {
+			t.Lock()
+			if t.current == link {
+				t.retireLocked(link)
+			}
+			t.Unlock()
+		}, release: func() { t.release(link, false) }}, nil
 	}
 }
 func (t *bondTransport) ready() bool {
@@ -165,7 +172,7 @@ func (t *bondTransport) ready() bool {
 	defer t.Unlock()
 	return t.current != nil && !t.current.session.IsClosed()
 }
-func (p *pool) openBond(ctx context.Context, roots *x509.CertPool) (net.Conn, error) {
+func (p *pool) openBond(ctx context.Context, roots *x509.CertPool, w *warmLane) (net.Conn, error) {
 	selected := p.client
 	if l := selected.lease; l != nil {
 		var err error
@@ -174,7 +181,7 @@ func (p *pool) openBond(ctx context.Context, roots *x509.CertPool) (net.Conn, er
 			return nil, err
 		}
 	}
-	t := &p.warm.transport
+	t := &w.transport
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err

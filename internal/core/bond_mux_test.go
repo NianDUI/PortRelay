@@ -102,6 +102,23 @@ func TestMultiplexedBond(t *testing.T) {
 	if outer.Load() != 2 || targets.Load() != 4 {
 		t.Fatal(outer.Load(), targets.Load())
 	}
+	bulk, err := p.dialBond(ctx, cc.RootCAs, bondHello{dedicated: true, ID: string(bytes.Repeat([]byte("g"), 64)), Route: "echo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bulk.Close()
+	check(d, 7)
+	if outer.Load() != 3 {
+		t.Fatal("bulk shared interactive transport", outer.Load())
+	}
+	before := targets.Load()
+	raw, err := p.dialTransport(ctx, cc.RootCAs, l.selected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := measureExit(ctx, raw); v.Up <= 0 || v.Down <= 0 || v.RTT <= 0 || targets.Load() != before {
+		t.Fatal(v, targets.Load(), before)
+	}
 	b.Close()
 	d.Close()
 	// A server that knows only the legacy protocol still accepts an ALPN offer.

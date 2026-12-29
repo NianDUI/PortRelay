@@ -12,6 +12,9 @@ import (
 )
 
 type policy struct {
+	Upload      string `json:"upload,omitempty"`
+	UploadMin   int    `json:"uploadMinPaths,omitempty"`
+	UploadMax   int    `json:"uploadMaxPaths,omitempty"`
 	UploadNode  string `json:"uploadNode,omitempty"`
 	UploadPaths int    `json:"uploadPaths,omitempty"`
 	MaxHops     int    `json:"maxHops,omitempty"`
@@ -39,6 +42,15 @@ func (p policy) merge(o policy) policy {
 	}
 	if o.MaxHops != 0 {
 		p.MaxHops = o.MaxHops
+	}
+	if o.Upload != "" {
+		p.Upload = o.Upload
+	}
+	if o.UploadMin != 0 {
+		p.UploadMin = o.UploadMin
+	}
+	if o.UploadMax != 0 {
+		p.UploadMax = o.UploadMax
 	}
 	if o.UploadNode != "" {
 		p.UploadNode = o.UploadNode
@@ -94,6 +106,21 @@ func (p policy) validate() error {
 	if p.MaxHops != 0 && (p.MaxHops < 2 || p.MaxHops > 4) {
 		return fmt.Errorf("TCP 中转跳数上限应为 2–4")
 	}
+	if p.Upload != "" && p.Upload != "adaptive" && p.Upload != "fixed" {
+		return fmt.Errorf("无效的上传调度模式")
+	}
+	if p.UploadMin < 0 || p.UploadMin > 8 || p.UploadMax < 0 || p.UploadMax > 8 || p.UploadMax > 0 && p.UploadMin > p.UploadMax {
+		return fmt.Errorf("自动上传路径数应为 1–8，最小值不能超过最大值")
+	}
+	if p.Upload == "adaptive" {
+		paths := p.Paths
+		if paths == 0 {
+			paths = 3
+		}
+		if p.UploadMin > paths || p.UploadMax > paths {
+			return fmt.Errorf("自动上传路径数不能超过聚合上限")
+		}
+	}
 	if p.UploadPaths < 0 || p.UploadPaths > 8 {
 		return fmt.Errorf("上传路径上限应为 1–8，留空跟随聚合上限")
 	}
@@ -148,6 +175,8 @@ type relay struct {
 type pool struct {
 	quicRetry atomic.Int64
 	warm      warmLane
+	bulkWarm  warmLane
+	exitKey   string
 	pin       []byte
 	busy      bool // protected by meter mutex
 	relay
