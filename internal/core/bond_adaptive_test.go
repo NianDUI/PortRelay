@@ -283,3 +283,129 @@ func TestAdaptiveDeliveredRate(t *testing.T) {
 		t.Fatal("expired ACK used")
 	}
 }
+
+func TestAdaptivePrimaryAndHelper(t *testing.T) {
+	now := time.Now()
+	main := newLane(nil, bondHello{Host: "a", Mbps: 1}, nil)
+	helper := newLane(nil, bondHello{Host: "b", Mbps: 10}, nil)
+	other := newLane(nil, bondHello{Host: "c", Mbps: 12}, nil)
+	main.progress, main.uploadAck = now, now
+	main.inFlight = bondBlock
+	main.timing.uploadMbps = 1
+	lanes := map[string]*bondLane{"a": main, "b": helper, "c": other}
+	p := policy{Upload: "adaptive", UploadPaths: 2, tuning: defaults}
+	if !main.keepUpload(helper, now) {
+		t.Fatal("unconfirmed sender displaced primary")
+	}
+	helper.progress, other.progress = now, now
+	helper.inFlight, other.inFlight = bondBlock, bondBlock
+	if uploadLane(lanes, bondBlock, p, now, main) != main {
+		t.Fatal("helpers displaced primary or queued more probes")
+	}
+	other.ackBytes = 4 * bondBlock
+	other.timing.uploadMbps = 1.6
+	if main.keepUpload(other, now) {
+		t.Fatal("confirmed faster sender ignored")
+	}
+	main.preferred = true
+	if !main.keepUpload(other, now) {
+		t.Fatal("preferred sender displaced")
+	}
+	main.retryAfter = now.Add(15 * time.Second)
+	if main.keepUpload(other, now) || uploadLane(lanes, bondBlock, p, now, main) == main {
+		t.Fatal("isolated primary still active")
+	}
+	if got := uploadLane(map[string]*bondLane{"a": main}, 1, p, now, main); got != main {
+		t.Fatal("last path blocked")
+	}
+}
+
+func TestAdaptiveMigrateBounded(t *testing.T) {
+	now := time.Now()
+	a, b := newLane(nil, bondHello{Host: "a"}, nil), newLane(nil, bondHello{Host: "b"}, nil)
+	blocks := map[uint64]*pendingBlock{}
+	for seq := uint64(0); seq < 7; seq++ {
+		l := a
+		if seq == 2 {
+			l = b
+		}
+		blocks[seq] = &pendingBlock{chunk: chunk{seq, []byte{42}}, lane: l, at: now.Add(-3 * time.Second)}
+		l.inFlight++
+	}
+	a.progress = now.Add(-3 * time.Second)
+	b.progress = now
+	trial := uploadTrial{waiting: true, pending: 7, baseline: 20}
+	if !blocks[0].retryHead(map[string]*bondLane{"a": a, "b": b}, now) {
+		t.Fatal("no alternate")
+	}
+	if trial.isolate(blocks, 0, 7, a, now) != 4 || a.inFlight != 2 || b.inFlight != 1 || blocks[2].lane != b || blocks[5].lane != a {
+		t.Fatal("incorrect migration bound or credits")
+	}
+	if trial.waiting || trial.pending != 7 || trial.baseline != 0 || !trial.hold.After(now) {
+		t.Fatal("isolation reset outstanding bytes or retried too early")
+	}
+	if blocks[1].original != a || blocks[1].migrate(a) {
+		t.Fatal("same block migrated twice")
+	}
+}
+
+func TestAdaptiveMigrateACKOrder(t *testing.T) {
+	left, right := bondPair(t)
+	a, first := bondPair(t)
+	b, second := bondPair(t)
+	f := &flow{route: &routeState{route: route{Policy: policy{Upload: "adaptive", Paths: 2, UploadMax: 2, tuning: defaults}}, stats: &metrics{}}}
+	s := newBond(t.Context(), left, f)
+	defer s.cancel()
+	go s.run(newLane(a, bondHello{Host: "a"}, &capacity{}))
+	read := func(c net.Conn, seq int) {
+		var packet [13]byte
+		c.SetReadDeadline(time.Now().Add(3500 * time.Millisecond))
+		if _, err := io.ReadFull(c, packet[:]); err != nil || binary.BigEndian.Uint64(packet[:]) != uint64(seq) || packet[12] != byte(seq) {
+			t.Fatal("sequence", seq, err, packet)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := right.Write([]byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+		read(first, i)
+	}
+	select {
+	case s.joins <- newLane(b, bondHello{Host: "b"}, &capacity{}):
+	case <-time.After(time.Second):
+		t.Fatal("join")
+	}
+	for i := 0; i < 4; i++ {
+		read(second, i)
+	}
+	for i := 3; i >= 0; i-- {
+		var ack [12]byte
+		binary.BigEndian.PutUint64(ack[:], uint64(i))
+		binary.BigEndian.PutUint32(ack[8:], bondAck)
+		for _, c := range []net.Conn{first, second} {
+			if _, err := c.Write(ack[:]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := right.Write([]byte{4}); err != nil {
+		t.Fatal(err)
+	}
+	read(second, 4)
+	until := time.Now().Add(time.Second)
+	for {
+		f.mu.Lock()
+		var total int64
+		for _, path := range f.paths {
+			total += path.Up
+		}
+		f.mu.Unlock()
+		if total == 4 {
+			return
+		}
+		if time.Now().After(until) {
+			t.Fatal("incorrect ACK total", total)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

@@ -260,6 +260,7 @@ func (s *bondSession) run(first *bondLane) {
 		send = s.f.route.Policy
 	}
 	lo, hi := send.uploadRange()
+	adaptive := send.Upload == "adaptive" && send.Mode != "off" && send.Traffic != "small"
 	send.UploadPaths = lo
 	var trial uploadTrial
 	var emptySince, nextHelper, nextExpand time.Time
@@ -299,7 +300,9 @@ func (s *bondSession) run(first *bondLane) {
 		}
 		for _, peer := range lanes {
 			peer.finish = 0
-			peer.ackBytes = 0
+			if !adaptive {
+				peer.ackBytes = 0
+			}
 			peer.lastAck = time.Time{}
 		}
 		if l.packed && s.f != nil {
@@ -411,10 +414,10 @@ func (s *bondSession) run(first *bondLane) {
 				}
 				break
 			}
-			if (s.hop != nil || s.f != nil) && len(p.data) > 0 {
+			p.at = time.Now()
+			if (s.hop != nil || s.f != nil) && len(p.data) > 0 && (!adaptive || !lastUpload.keepUpload(l, p.at)) {
 				lastUpload = l
 			}
-			p.at = time.Now()
 			p.lane = l
 			l.sent++
 			if l.node != nil && len(p.data) > 0 {
@@ -497,13 +500,13 @@ func (s *bondSession) run(first *bondLane) {
 			if hi > lo {
 				old := send.UploadPaths
 				pressure := next-base >= bondWindow/2 || len(input) == cap(input) || lastUpload != nil && laneFull(lastUpload)
-				active := len(lanes)
-				if trial.waiting {
-					active = 0
-					for _, lane := range lanes {
-						if lane.uploadAck.After(trial.start) {
-							active++
-						}
+				active := 0
+				for _, lane := range lanes {
+					if now.Before(lane.retryAfter) || lane.tier(now) == 4 {
+						continue
+					}
+					if !trial.waiting || lane.uploadAck.After(trial.start) {
+						active++
 					}
 				}
 				send.UploadPaths = trial.step(now, old, lo, hi, active, pressure || trial.pending >= 4*bondBlock)
@@ -511,7 +514,7 @@ func (s *bondSession) run(first *bondLane) {
 					s.f.laneChanged(fmt.Sprintf("自动上传路径上限 %d → %d", old, send.UploadPaths))
 				}
 			}
-			if send.Upload == "adaptive" && send.UploadPaths > 1 && next > base {
+			if send.Upload == "adaptive" && (send.UploadPaths > 1 || adaptive && len(lanes) > 1) && next > base {
 				select {
 				case s.demand <- send.UploadPaths:
 				default:
@@ -520,12 +523,25 @@ func (s *bondSession) run(first *bondLane) {
 			if (s.f != nil || s.hop != nil) && len(lanes) > 1 {
 				if head := pending[base]; head != nil {
 					stalled := head.lane
-					if head.retryHead(lanes, now) && s.f != nil && s.f.route != nil && s.f.route.stats != nil {
-						m := s.f.route.stats
-						m.Lock()
-						m.bondQualityLocked(stalled.host, now.Unix()).retryAfter = stalled.retryAfter
-						m.Unlock()
-						s.f.laneChanged(stalled.host + " 上传无进展，重发首个未确认块")
+					if head.retryHead(lanes, now) && s.f != nil {
+						count := 0
+						if adaptive {
+							count = trial.isolate(pending, base, next, stalled, now)
+							send.UploadPaths = lo
+							if stalled == lastUpload {
+								lastUpload = nil
+							}
+						}
+						if s.f.route != nil && s.f.route.stats != nil {
+							m := s.f.route.stats
+							m.Lock()
+							m.bondQualityLocked(stalled.host, now.Unix()).retryAfter = stalled.retryAfter
+							m.Unlock()
+							s.f.laneChanged(stalled.host + " 上传无进展，重发首个未确认块")
+						}
+						if count > 0 {
+							s.f.laneChanged(fmt.Sprintf("%s 上传降权 15 秒，迁移 %d 个未确认块", stalled.host, count))
+						}
 					}
 				}
 			}

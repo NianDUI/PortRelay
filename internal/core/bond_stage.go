@@ -157,6 +157,10 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 				if a.lane.preferred {
 					break
 				}
+			} else if p.Upload == "adaptive" && limit > 1 && t < 4 && (l == current || a.lane == current) {
+				if a.lane == current {
+					break
+				}
 			} else if a.weight > w || a.weight == w && a.lane.host < l.host {
 				break
 			}
@@ -176,6 +180,16 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 		l := a.lane
 		if laneFull(l) {
 			continue
+		}
+		// A new helper gets a single outstanding probe before it may
+		// queue a burst. Let a surviving path run freely if the primary stalls.
+		if p.Upload == "adaptive" && limit > 1 && current != nil && top[0].lane == current && tier < 4 && l != current {
+			if l.ackBytes < 2*bondBlock && l.inFlight > 0 {
+				continue
+			}
+			if l.ackBytes >= 2*bondBlock && l.inFlight >= 2*bondBlock && l.timing.uploadMbps > 0 && l.timing.uploadMbps*2 < current.timing.uploadMbps {
+				continue
+			}
 		}
 		v := l.finish + float64(n)/a.weight
 		if best == nil || v < score {

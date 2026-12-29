@@ -55,7 +55,7 @@ func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bo
 		a.backlog++
 	}
 	dt := now.Sub(a.start)
-	early := paths == lo && paths < hi && a.pending >= 4*bondBlock && dt >= 400*time.Millisecond && !now.Before(a.hold)
+	early := paths == lo && (a.bytes >= bondBlock || dt >= uploadStall) && paths < hi && a.pending >= 4*bondBlock && dt >= 400*time.Millisecond && !now.Before(a.hold)
 	if !early && dt < 2*time.Second {
 		return paths
 	}
@@ -121,11 +121,49 @@ func (p *pendingBlock) retryHead(lanes map[string]*bondLane, now time.Time) bool
 		if other == l || other.tier(now) == 4 || now.Before(other.retryAfter) || len(other.out) >= bondWindow {
 			continue
 		}
-		l.inFlight -= len(p.data)
 		l.retryAfter = now.Add(15 * time.Second)
-		p.lane = nil
-		p.original = l
-		return true
+		return p.migrate(l)
 	}
 	return false
+}
+
+// Keep one proven sender through helper trials. A helper can take over
+// after sustained delivery, or immediately when the primary stops advancing.
+func (l *bondLane) keepUpload(next *bondLane, now time.Time) bool {
+	if l == nil || now.Before(l.retryAfter) || l.tier(now) == 4 || l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
+		return false
+	}
+	if l.preferred != next.preferred {
+		return l.preferred
+	}
+	if l.role == roleBackup && next.role != roleBackup {
+		return false
+	}
+	if l.inFlight == 0 && now.Sub(l.uploadAck) > quietPeriod {
+		return false
+	}
+	return next.ackBytes < 4*bondBlock || l.timing.uploadMbps <= 0 || next.timing.uploadMbps < 1.5*l.timing.uploadMbps
+}
+
+// Transfer a bounded prefix from the stalled sender. Each block keeps its
+// original sequence and either copy can still resolve the outstanding ACK.
+func (p *pendingBlock) migrate(l *bondLane) bool {
+	if p == nil || p.lane != l || p.original != nil || len(p.data) == 0 {
+		return false
+	}
+	l.inFlight -= len(p.data)
+	p.lane = nil
+	p.original = l
+	return true
+}
+
+func (a *uploadTrial) isolate(pending map[uint64]*pendingBlock, base, next uint64, l *bondLane, now time.Time) int {
+	count := 1
+	for seq := base + 1; seq < next && count < 4; seq++ {
+		if pending[seq].migrate(l) {
+			count++
+		}
+	}
+	*a = uploadTrial{pending: a.pending, start: now, hold: now.Add(quietPeriod)}
+	return count
 }
