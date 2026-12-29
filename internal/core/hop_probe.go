@@ -55,9 +55,10 @@ func (h *hopLink) sample(ctx context.Context, mode int) (hopResult, error) {
 func (h *hopLink) refresh() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.testing || time.Since(h.last) < 10*time.Minute || h.ctx.Err() != nil {
+	if h.testing || time.Now().Before(h.next) || h.ctx.Err() != nil {
 		return
 	}
+	revision := h.revision
 	h.testing = true
 	go func() {
 		var results [3]hopResult
@@ -75,16 +76,111 @@ func (h *hopLink) refresh() {
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		h.last = time.Now()
 		h.testing = false
-		h.mode = chooseHop(h.mode, results)
+		if revision != h.revision {
+			return
+		}
+		now := time.Now()
+		h.results = results
+		h.next = now.Add(10 * time.Minute)
+		h.selectLocked(now)
 		if results[h.mode].rate == 0 {
-			h.backoff = h.last.Add(time.Minute)
+			h.backoff = now.Add(30 * time.Second)
+			h.retryLocked(time.Minute)
 		} else {
 			h.backoff = time.Time{}
+			if h.failures > 0 && h.mode == hopTCP && h.failures < 4 {
+				h.retryLocked(2 * time.Minute)
+			}
 		}
 		log.Printf("新聚合连接选择 %s", hopNames[h.mode])
 	}()
+}
+
+func (h *hopLink) retryLocked(delay time.Duration) {
+	h.next = time.Now().Add(delay)
+	time.AfterFunc(delay, h.refresh)
+}
+
+func (h *hopLink) failed(mode int, revision uint64, err error, handshake bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.mode != mode || revision != h.revision || h.ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	// Each primary can report at most one closure. A single stream reset
+	// does not establish that the transport has failed for other sessions.
+	if !handshake && (mode == hopTCP || now.Sub(h.strike) > time.Minute) {
+		log.Printf("节点 %s 单连接异常，保留协议: %v", hopNames[mode], err)
+		if mode != hopTCP {
+			h.strike = now
+			if h.next.After(now.Add(time.Minute)) {
+				h.retryLocked(time.Minute)
+			}
+		}
+		return
+	}
+	// Repeated TCP failures must not invalidate a concurrent QUIC probe
+	// or move an earlier recovery deadline further into the future.
+	if mode == hopTCP {
+		h.backoff = now.Add(30 * time.Second)
+		if !h.testing {
+			delay := 30 * time.Second
+			if h.next.After(now) {
+				delay = min(delay, h.next.Sub(now))
+			}
+			h.retryLocked(delay)
+		}
+		log.Printf("节点 tcp 不可用，回退原 TCP: %v", err)
+		return
+	}
+	h.revision++
+	h.strike = time.Time{}
+	h.mode = hopTCP
+	h.failures = min(h.failures+1, 4)
+	delay := 30 * time.Second << (h.failures - 1)
+	h.retryLocked(delay)
+	log.Printf("节点 %s 不可用，回退原 TCP: %v，%v 后复探", hopNames[mode], err, delay)
+}
+
+func (h *hopLink) observe(mode int, rate float64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if now.Sub(h.updated[mode]) < 5*time.Minute {
+		rate = .7*h.rates[mode] + .3*rate
+	}
+	if now.Sub(h.updated[mode]) >= 10*time.Second {
+		log.Printf("节点 %s 业务确认速率 %.1f KB/s", hopNames[mode], rate/1000)
+	}
+	h.rates[mode], h.updated[mode] = rate, now
+	if h.mode != mode || now.Before(h.backoff) {
+		return
+	}
+	if mode != hopTCP {
+		h.failures = 0
+	}
+	if !h.testing && h.failures == 0 && h.results[mode].rate > 0 && now.Before(h.next) {
+		h.selectLocked(now)
+	}
+}
+
+func (h *hopLink) selectLocked(now time.Time) {
+	results := h.results
+	for i, r := range results {
+		if now.Sub(h.updated[i]) < 5*time.Minute {
+			// A stale high business rate cannot resurrect a failed probe.
+			results[i].rate = .35*r.rate + .65*min(h.rates[i], 1.5*r.rate)
+		}
+	}
+	best := chooseHop(h.mode, results)
+	if h.mode != best {
+		log.Printf("节点选路 %s → %s，参考业务确认速率 %.1f KB/s", hopNames[h.mode], hopNames[best], h.rates[h.mode]/1000)
+		h.mode = best
+		h.revision++
+		h.strike = time.Time{}
+	}
 }
 
 func chooseHop(current int, r [3]hopResult) int {

@@ -83,7 +83,7 @@ func TestHopTransports(t *testing.T) {
 		serveBond(c, sc, map[string]string{"echo": echo.Addr().String()})
 	})
 	accept(entry, func(c net.Conn) { serve(c, sc, map[string]string{bondRoute: target}) })
-	h := &hopLink{target: target, tls: linkCred, ctx: ctx, last: time.Now(), slots: make(chan struct{}, 8)}
+	h := &hopLink{target: target, tls: linkCred, ctx: ctx, next: time.Now().Add(time.Hour), slots: make(chan struct{}, 8)}
 	relayHop.Store(h)
 	defer relayHop.Store(nil)
 	for _, mode := range []int{hopTCP, hopQUIC, hopBBR} {
@@ -161,7 +161,7 @@ func TestHopBacklogAddsTCP(t *testing.T) {
 	input, writer := bondPair(t)
 	output, reader := bondPair(t)
 	tx := newBond(t.Context(), input, nil)
-	tx.hop = true
+	tx.hop = func(int, time.Duration, error) {}
 	defer tx.cancel()
 	rx := newBond(t.Context(), output, nil)
 	defer rx.cancel()
@@ -209,5 +209,122 @@ func TestHopBacklogAddsTCP(t *testing.T) {
 	got := make([]byte, len(payload))
 	if _, err := io.ReadFull(reader, got); err != nil || !bytes.Equal(got, payload) {
 		t.Fatal("reassembly failed", err)
+	}
+}
+
+func TestHopRecoveryPolicy(t *testing.T) {
+	h := &hopLink{ctx: t.Context(), mode: hopBBR, next: time.Now().Add(time.Hour)}
+	h.failed(hopBBR, 0, io.ErrUnexpectedEOF, false)
+	if h.mode != hopBBR || time.Until(h.next) > time.Minute {
+		t.Fatal("one reset disabled BBR or delayed retry")
+	}
+	h.failed(hopBBR, 0, io.ErrUnexpectedEOF, false)
+	if h.mode != hopTCP || time.Until(h.next) > 30*time.Second || time.Until(h.next) < 29*time.Second {
+		t.Fatal("repeated failure did not schedule recovery")
+	}
+	h.results[hopTCP].rate = 100
+	h.results[hopBBR].rate = 240
+	h.selectLocked(time.Now())
+	h.failed(hopBBR, 0, io.ErrUnexpectedEOF, true)
+	if h.mode != hopBBR {
+		t.Fatal("stale failure overrode recovery")
+	}
+	h.observe(hopBBR, 200)
+	if h.failures != 0 {
+		t.Fatal("business recovery not recorded")
+	}
+	h.observe(hopTCP, 140)
+	for i := 0; i < 12; i++ {
+		h.observe(hopBBR, 10)
+	}
+	if h.mode != hopTCP {
+		t.Fatal("poor business rate ignored")
+	}
+	h.selectLocked(time.Now().Add(6 * time.Minute))
+	if h.mode != hopBBR {
+		t.Fatal("stale rate still applied")
+	}
+	h.results[hopBBR].rate = 0
+	h.selectLocked(time.Now())
+	if h.mode != hopTCP {
+		t.Fatal("failed probe resurrected")
+	}
+}
+
+func TestHopDelayedBarrier(t *testing.T) {
+	now := time.Now()
+	l := &bondLane{progress: now, rtt: 100 * time.Millisecond}
+	p := pendingBlock{at: now.Add(-5 * time.Second), lane: l}
+	if p.expired(now) {
+		t.Fatal("dropped progressing lane")
+	}
+	if !p.expired(now.Add(5 * time.Second)) {
+		t.Fatal("stalled lane retained")
+	}
+	l.progress = now.Add(6 * time.Second)
+	if !p.expired(l.progress) {
+		t.Fatal("unbounded barrier")
+	}
+}
+
+func TestHopIdleAndTemporaryStall(t *testing.T) {
+	local, w := bondPair(t)
+	sender, peer := bondPair(t)
+	s := newBond(t.Context(), local, nil)
+	defer s.cancel()
+	var failed atomic.Bool
+	s.hop = func(_ int, _ time.Duration, err error) {
+		if err != nil {
+			failed.Store(true)
+		}
+	}
+	go s.run(newLane(sender, bondHello{Host: "primary"}, nil))
+	select {
+	case <-s.demand:
+		t.Fatal("idle link requested repair")
+	case <-time.After(2200 * time.Millisecond):
+	}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-s.demand:
+		if v != 1 {
+			t.Fatal(v)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no local repair")
+	}
+	if failed.Load() {
+		t.Fatal("soft stall counted as failure")
+	}
+	peer.Close()
+	select {
+	case <-s.ctx.Done():
+	case <-time.After(300 * time.Millisecond):
+	}
+	if !failed.Load() {
+		t.Fatal("active reset not reported")
+	}
+}
+
+func TestHopTCPFailureDuringRecovery(t *testing.T) {
+	h := &hopLink{ctx: t.Context(), mode: hopTCP, failures: 3, next: time.Now().Add(5 * time.Second)}
+	h.failed(hopTCP, 0, io.EOF, true)
+	if time.Until(h.next) > 6*time.Second || h.revision != 0 {
+		t.Fatal("TCP failure postponed recovery")
+	}
+	h.testing = true
+	next := h.next
+	for i := 0; i < 4; i++ {
+		h.failed(hopTCP, 0, io.EOF, true)
+	}
+	if h.revision != 0 || h.next != next {
+		t.Fatal("running QUIC probe invalidated")
+	}
+	h.results[hopBBR].rate = 123456
+	h.selectLocked(time.Now())
+	if h.mode != hopBBR {
+		t.Fatal("working QUIC unavailable")
 	}
 }

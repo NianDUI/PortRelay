@@ -92,7 +92,7 @@ type pendingBlock struct {
 	at   time.Time
 }
 type bondSession struct {
-	hop    bool
+	hop    func(acked int, busy time.Duration, failure error)
 	demand chan int
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -229,6 +229,19 @@ func bestLane(lanes map[string]*bondLane, n int) *bondLane {
 	}
 	return best
 }
+
+// A delivery barrier can wait behind a missing block on a different lane.
+// Give a progressing lane time to drain, but bound a permanently missing ACK.
+func (p *pendingBlock) expired(now time.Time) bool {
+	l := p.lane
+	if l == nil {
+		return false
+	}
+	limit := min(12*time.Second, max(4*time.Second, 4*l.rtt))
+	age := now.Sub(p.at)
+	return age > limit && (now.Sub(l.progress) > limit || age > 2*limit)
+}
+
 func (s *bondSession) run(first *bondLane) {
 	lanes := map[string]*bondLane{}
 	pending := map[uint64]*pendingBlock{}
@@ -249,7 +262,7 @@ func (s *bondSession) run(first *bondLane) {
 	lo, hi := send.uploadRange()
 	send.UploadPaths = lo
 	var trial uploadTrial
-	var emptySince, nextHelper time.Time
+	var emptySince, nextHelper, nextExpand time.Time
 	input := make(chan chunk, 2)
 	go s.input(input)
 	// Backend backpressure must never stall ACK processing in the reverse direction.
@@ -360,6 +373,9 @@ func (s *bondSession) run(first *bondLane) {
 				l = uploadLane(lanes, len(p.data), send, time.Now(), lastUpload)
 			} else {
 				l = bestLane(lanes, len(p.data))
+				if s.hop != nil && p.original != nil && l == p.original && len(lanes) > 1 && time.Now().Before(l.retryAfter) {
+					l = nil
+				}
 			}
 			// A lost delivery barrier can hold all surviving lanes' ACKs.
 			// Permit just the oldest retransmission past the byte window.
@@ -395,7 +411,7 @@ func (s *bondSession) run(first *bondLane) {
 				}
 				break
 			}
-			if (s.hop || s.f != nil) && len(p.data) > 0 {
+			if (s.hop != nil || s.f != nil) && len(p.data) > 0 {
 				lastUpload = l
 			}
 			p.at = time.Now()
@@ -459,17 +475,21 @@ func (s *bondSession) run(first *bondLane) {
 				drain()
 				drain = nil
 			}
-			if s.hop && len(lanes) < 2 && !now.Before(nextHelper) {
+			if s.hop != nil && len(lanes) < 2 && !now.Before(nextHelper) {
 				demand := 0
-				if len(lanes) == 0 || lastUpload != nil && lastUpload.inFlight > 0 && now.Sub(lastUpload.progress) >= uploadStall {
+				stalled := lastUpload != nil && lastUpload.inFlight > 0 && now.Sub(lastUpload.progress) >= max(uploadStall, 3*lastUpload.rtt)
+				if len(lanes) == 0 || stalled {
 					demand = 1
-				} else if trial.pending >= 4*bondBlock {
+				} else if trial.pending >= 4*bondBlock && !now.Before(nextExpand) {
 					demand = 2
 				}
 				if demand != 0 {
 					select {
 					case s.demand <- demand:
-						nextHelper = now.Add(2500 * time.Millisecond)
+						nextExpand = now.Add(2500 * time.Millisecond)
+						if demand == 1 {
+							nextHelper = nextExpand
+						}
 					default:
 					}
 				}
@@ -497,10 +517,10 @@ func (s *bondSession) run(first *bondLane) {
 				default:
 				}
 			}
-			if s.f != nil && len(lanes) > 1 {
+			if (s.f != nil || s.hop != nil) && len(lanes) > 1 {
 				if head := pending[base]; head != nil {
 					stalled := head.lane
-					if head.retryHead(lanes, now) && s.f.route != nil && s.f.route.stats != nil {
+					if head.retryHead(lanes, now) && s.f != nil && s.f.route != nil && s.f.route.stats != nil {
 						m := s.f.route.stats
 						m.Lock()
 						m.bondQualityLocked(stalled.host, now.Unix()).retryAfter = stalled.retryAfter
@@ -519,7 +539,10 @@ func (s *bondSession) run(first *bondLane) {
 					default:
 					}
 				}
-				if p.lane != nil && now.Sub(p.at) > min(12*time.Second, max(4*time.Second, 4*p.lane.rtt)) {
+				if p.expired(now) {
+					if s.hop != nil && p.lane == first && first.inFlight > 0 && !sentFin && !gotFin {
+						s.hop(0, 0, fmt.Errorf("确认超时，待确认 %d 字节，上次进展距今 %v", first.inFlight, now.Sub(first.progress).Round(time.Millisecond)))
+					}
 					if s.f != nil && s.f.route != nil && s.f.route.stats != nil {
 						m := s.f.route.stats
 						m.Lock()
@@ -535,6 +558,9 @@ func (s *bondSession) run(first *bondLane) {
 				continue
 			}
 			if e.failed {
+				if s.hop != nil && l == first && !sentFin && !gotFin && l.inFlight > 0 {
+					s.hop(0, 0, fmt.Errorf("主线路中断，待确认 %d 字节", l.inFlight))
+				}
 				drop(l)
 				continue
 			}
@@ -572,6 +598,9 @@ func (s *bondSession) run(first *bondLane) {
 						l.uploadAck = time.Now()
 						l.observeUpload(s.f.route.stats, l.uploadAck, len(p.data))
 					}
+				}
+				if s.hop != nil && l == first && len(p.data) > 0 && p.original == nil {
+					s.hop(len(p.data), time.Since(l.progress), nil)
 				}
 				l.progress = time.Now()
 				if p.original == nil {

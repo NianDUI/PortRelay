@@ -36,15 +36,21 @@ var relayHop atomic.Pointer[hopLink]
 var hopSlots = make(chan struct{}, 64)
 
 type hopLink struct {
-	ctx     context.Context
-	target  string
-	tls     *tls.Config
-	mu      sync.Mutex
-	mode    int
-	last    time.Time
-	testing bool
-	backoff time.Time
-	slots   chan struct{}
+	ctx      context.Context
+	target   string
+	tls      *tls.Config
+	mu       sync.Mutex
+	mode     int
+	next     time.Time
+	revision uint64
+	results  [3]hopResult
+	rates    [3]float64
+	updated  [3]time.Time
+	strike   time.Time
+	failures int
+	testing  bool
+	backoff  time.Time
+	slots    chan struct{}
 }
 
 func forwardHop(c net.Conn, target string) bool {
@@ -239,9 +245,8 @@ func (h *hopLink) open(ctx context.Context, mode int, hello bondHello) (*bondLan
 	}
 	c.SetDeadline(time.Time{})
 	lane := newLane(c, hello, nil)
-	if mode == hopTCP {
-		lane.credit = 6 * bondBlock
-	}
+	// Bound the initial queue while the path learns its delivery rate.
+	lane.credit = 6 * bondBlock
 	return lane, nil
 }
 
@@ -256,7 +261,7 @@ func (h *hopLink) forward(c net.Conn) bool {
 	}
 	h.refresh()
 	h.mu.Lock()
-	mode, blocked := h.mode, time.Now().Before(h.backoff)
+	mode, blocked, revision := h.mode, time.Now().Before(h.backoff), h.revision
 	h.mu.Unlock()
 	if blocked {
 		return false
@@ -268,7 +273,7 @@ func (h *hopLink) forward(c net.Conn) bool {
 	hello := bondHello{Host: "primary", ID: hex.EncodeToString(id[:]), Route: hopALPN}
 	first, err := h.open(h.ctx, mode, hello)
 	if err != nil {
-		h.failed(mode, err)
+		h.failed(mode, revision, err, true)
 		return false
 	}
 	if _, err = c.Write([]byte{0}); err != nil {
@@ -277,7 +282,22 @@ func (h *hopLink) forward(c net.Conn) bool {
 	}
 	c.SetDeadline(time.Time{})
 	s := newBond(context.Background(), c, nil)
-	s.hop = true
+	// Only count time with payload outstanding. Small control exchanges,
+	// helper ACKs and idle connections must not bias protocol selection.
+	var delivered int
+	var busy time.Duration
+	s.hop = func(n int, elapsed time.Duration, failure error) {
+		if failure != nil {
+			h.failed(mode, revision, failure, false)
+			return
+		}
+		delivered += n
+		busy += elapsed
+		if delivered >= 128<<10 && busy >= 500*time.Millisecond {
+			h.observe(mode, float64(delivered)/busy.Seconds())
+			delivered, busy = 0, 0
+		}
+	}
 	log.Printf("节点传输使用 %s", hopNames[mode])
 	hello.Join = true
 	go func() {
@@ -286,8 +306,8 @@ func (h *hopLink) forward(c net.Conn) bool {
 			case <-s.ctx.Done():
 				return
 			case demand := <-s.demand:
-				if demand == 1 && mode != hopTCP && i == 0 {
-					h.failed(mode, errors.New("传输中断或持续停顿"))
+				if demand == 1 {
+					log.Printf("节点 %s 请求 TCP 补路，保留当前协议", hopNames[mode])
 				}
 				if demand == 2 && mode != hopTCP {
 					continue
@@ -313,16 +333,4 @@ func (h *hopLink) forward(c net.Conn) bool {
 	}()
 	s.run(first)
 	return true
-}
-func (h *hopLink) failed(mode int, err error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.mode != mode {
-		return
-	}
-	h.mode = hopTCP
-	if mode == hopTCP {
-		h.backoff = time.Now().Add(30 * time.Second)
-	}
-	log.Printf("节点 %s 不可用，回退原 TCP: %v", hopNames[mode], err)
 }
