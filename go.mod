@@ -5,13 +5,21 @@ go 1.26.2
 require gopkg.in/yaml.v3 v3.0.1
 
 require (
+	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
 	github.com/energye/systray v1.0.3
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	github.com/quic-go/quic-go v0.65.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xtaci/smux v1.5.63
+	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc
 	golang.org/x/sys v0.47.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
+)
+
+require (
+	github.com/andybalholm/brotli v1.0.6 // indirect
+	github.com/klauspost/compress v1.17.4 // indirect
+	github.com/refraction-networking/utls v1.8.2 // indirect
 )
 
 require (

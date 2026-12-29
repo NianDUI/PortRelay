@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"portrelay/internal/linkcc"
 	"portrelay/internal/release"
 	"runtime"
 	"strconv"
@@ -325,6 +326,9 @@ func serveEndpoint(raw net.Conn, cfg *tls.Config, targets map[string]string, gra
 	target, ok := targets[string(name)]
 	if !ok {
 		conn.Write([]byte{1})
+		return
+	}
+	if string(name) == bondRoute && forwardHop(conn, target) {
 		return
 	}
 	backend, err := net.DialTimeout("tcp", target, timeout)
@@ -721,6 +725,7 @@ func run(path string) error {
 	for _, addr := range endpoints {
 		routes = append(routes, route{Listen: addr})
 	}
+	setupHop(ctx, filepath.Dir(path), c, cfg, targets, endpoints)
 	var listeners []net.Listener
 	defer func() {
 		for _, l := range listeners {
@@ -807,6 +812,10 @@ var desktopMain func() bool
 // Main starts the configured desktop, supervisor or worker process.
 func Main() {
 	if !worker && desktopMain != nil && desktopMain() {
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "link-license" {
+		fmt.Print(linkcc.License)
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "core-build" {

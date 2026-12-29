@@ -43,6 +43,7 @@ func (s measurement) weight(now int64) float64 {
 }
 
 type capacity struct {
+	outbound                     egressWindow
 	exits                        map[string]exitSpeed
 	retest                       bool
 	fastAt, lowSince, lastWindow int64
@@ -60,6 +61,7 @@ type capacity struct {
 	latencyValid               bool
 }
 type utilization struct {
+	Egress       pressure                   `json:"egress"`
 	Exit         *exitSpeed                 `json:"exit,omitempty"`
 	UploadLimit  float64                    `json:"uploadLimit,omitempty"`
 	SampleWeight float64                    `json:"sampleWeight"`
@@ -86,6 +88,13 @@ func (b *capacity) add(sec int64, n int, up bool) {
 	}
 	b.Lock()
 	defer b.Unlock()
+	now := time.Now()
+	if now.Unix() != sec {
+		now = time.Unix(sec, 0)
+	}
+	if sec >= 0 {
+		b.outbound.add(now, n, up)
+	}
 	v := &b.window[sec%6]
 	if v.sec != sec {
 		*v = bucket{sec: sec}
@@ -187,6 +196,16 @@ func (p *pool) usage(now int64) utilization {
 		}
 	}
 	load := runningRules.Load().load(u.Up, u.Down)
+	if t.Mode == "learn" {
+		at := time.Now()
+		if at.Unix() != now {
+			at = time.Unix(now, 0)
+		}
+		u.Egress = b.outbound.view(at, max(float64(p.Mbps), u.SampleWeight*b.sample.Mbps))
+		if p.exitKey != "" && u.Egress.Total > 0 && u.Limit > 0 {
+			load = max(load, u.Limit*u.Egress.Forecast/u.Egress.Total)
+		}
+	}
 	if t.Mode == "off" || u.Limit <= 0 || load*100 < u.Limit*float64(t.Resume) {
 		p.busy = false
 	} else if load*100 >= u.Limit*float64(t.Spill) {
@@ -420,6 +439,7 @@ func (b *capacity) updateMeasurement(rate float64, now int64) {
 	if b.retest && rate < b.sample.Mbps/2 {
 		// A confirmed drop invalidates the pre-drop peak.
 		b.peak, b.peakAt = 0, 0
+		b.outbound = egressWindow{}
 		estimate = rate
 	}
 	b.retest = false

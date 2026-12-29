@@ -381,7 +381,7 @@ func (b *capacity) quality(o observation) {
 
 func (u utilization) available() float64 {
 	r := runningRules.Load()
-	return max(0, u.Limit-r.load(u.Up, u.Down)) * max(0, 1-u.Penalty*r.FailureWeight)
+	return u.Egress.factor(false) * max(0, u.Limit-r.load(u.Up, u.Down)) * max(0, 1-u.Penalty*r.FailureWeight)
 }
 
 func (m *manager) autoMeasure(now int64) {

@@ -236,7 +236,9 @@ function results(n,s){
  const fail=v.FailedAt>=v.At&&v.FailedAt?'最近探测未完成或出口不支持 · ':''
  return [addr+' 至聚合出口 · '+fail+(v.At?'↓ '+mb(v.Down)+' · ↑ '+mb(v.Up)+' · 往返 '+v.RTT.toFixed(1)+' ms · 抖动 '+v.Jitter.toFixed(1)+' ms · '+new Date(v.At*1000).toLocaleString():'暂无测速')]
  })
- const detail=[...exits,upload,tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',!n.mbps&&x.mbps&&x.sampleWeight<1?'测速权重 '+Math.round(x.sampleWeight*100)+'%':''].filter(Boolean)
+ const e=x.egress
+ const shared=e?.totalMbps?['节点总出站估计 '+mb(e.totalMbps),'预计负载 '+mb(e.forecastMbps),e.reservedMbps?'建议上传预留 '+mb(e.reservedMbps):'无上传预留'].join(' · '):''
+ const detail=[...exits,shared,upload,tcp?'TCP 握手 · '+label:'',failed?'本次测速失败':'',x.peak?'业务峰值 '+mb(x.peak)+' · 5 秒均值 · '+new Date(x.peakAt*1000).toLocaleString():'',x.limit?'有效带宽 '+mb(x.limit):'',x.thresholdKBps?'大流量阈值 '+x.thresholdKBps.toFixed(1)+' KB/s':'',check?.at?'检测 '+check.at:'',x.at?method+' '+mb(x.mbps)+' · '+new Date(x.at*1000).toLocaleString():'',n.mbps?'配置 '+mb(n.mbps):'',x.firstMS?'响应头耗时 '+x.firstMS+' ms':'',!n.mbps&&x.mbps&&x.sampleWeight<1?'测速权重 '+Math.round(x.sampleWeight*100)+'%':''].filter(Boolean)
  return '<details class="results" data-host="'+esc(n.host)+'"><summary title="'+esc(detail.join(' · '))+'">'+esc((tcp?'TCP ':'')+label)+' · <strong>'+esc(upload?'↓ '+rate+' · ↑ '+mb(x.uploadMbps):rate)+'</strong></summary>'+detail.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>'
 }
 function speedButton(n,s){

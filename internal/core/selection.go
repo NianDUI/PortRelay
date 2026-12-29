@@ -187,7 +187,7 @@ func (r *routeState) preferUpload(nodes []*pool, now time.Time, allowMeasured bo
 				available = min(available, delivered)
 			}
 		}
-		w := available * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
+		w := available * u.Egress.factor(true) * (1 - u.Penalty) * m.bondFactor(p.Host, now.Unix())
 		if u.Exit != nil {
 			w *= u.Exit.score()
 		}

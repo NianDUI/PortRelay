@@ -1,0 +1,1 @@
+BBR 和 pacer 来自 [Hysteria core v2.14.1](https://github.com/apernet/hysteria/tree/core/v2.14.1/core/internal/congestion)，MIT 授权见 LICENSE.md。上游目录是 Go internal 包，无法直接导入。保留原有实现，仅将 common 的导入路径改为本地包。使用 standard 模式。

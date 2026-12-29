@@ -31,9 +31,11 @@ const bondQueueSize = bondWindow + (bondWindow + bondAckGroup - 1)
 const bondAck = ^uint32(0)
 
 type bondHello struct {
-	dedicated bool
-	Probe     string `json:"probe,omitempty"`
-	Packed    bool   `json:"deflate1,omitempty"`
+	Coordinate bool    `json:"coordinate,omitempty"`
+	Egress     float64 `json:"egress,omitempty"`
+	dedicated  bool
+	Probe      string `json:"probe,omitempty"`
+	Packed     bool   `json:"deflate1,omitempty"`
 
 	Role            bulkRole `json:"role,omitempty"`
 	Stable          string
@@ -45,6 +47,10 @@ type bondHello struct {
 	Mbps            float64
 }
 type bondLane struct {
+	node        *exitEgress
+	hint        float64
+	epoch       int64
+	ready       time.Time
 	uploadAck   time.Time
 	sampleStart time.Time
 	sampleBytes int
@@ -86,6 +92,7 @@ type pendingBlock struct {
 	at   time.Time
 }
 type bondSession struct {
+	hop    bool
 	demand chan int
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -210,6 +217,9 @@ func bestLane(lanes map[string]*bondLane, n int) *bondLane {
 			continue
 		}
 		v := l.rtt.Seconds()/2 + float64(l.inFlight+n)/l.rate
+		if l.node != nil && len(lanes) > 1 {
+			v /= l.direction(time.Now(), false)
+		}
 		if l.sent == 0 {
 			v = 0
 		}
@@ -239,7 +249,7 @@ func (s *bondSession) run(first *bondLane) {
 	lo, hi := send.uploadRange()
 	send.UploadPaths = lo
 	var trial uploadTrial
-	var emptySince time.Time
+	var emptySince, nextHelper time.Time
 	input := make(chan chunk, 2)
 	go s.input(input)
 	// Backend backpressure must never stall ACK processing in the reverse direction.
@@ -332,7 +342,14 @@ func (s *bondSession) run(first *bondLane) {
 	defer stop()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
+		var wake <-chan time.Time
 		for i := base; i < next; i++ {
 			p := pending[i]
 			if p == nil || p.lane != nil {
@@ -355,14 +372,38 @@ func (s *bondSession) run(first *bondLane) {
 				}
 			}
 			if l == nil {
+				var earliest time.Time
+				for _, peer := range lanes {
+					if !peer.ready.IsZero() && (earliest.IsZero() || peer.ready.Before(earliest)) {
+						earliest = peer.ready
+					}
+				}
+				if !earliest.IsZero() {
+					if !time.Now().Before(earliest) {
+						for _, peer := range lanes {
+							if !peer.ready.After(earliest) {
+								peer.ready = time.Time{}
+							}
+						}
+					}
+					if timer == nil {
+						timer = time.NewTimer(time.Until(earliest))
+					} else {
+						timer.Reset(time.Until(earliest))
+					}
+					wake = timer.C
+				}
 				break
 			}
-			if s.f != nil && len(p.data) > 0 {
+			if (s.hop || s.f != nil) && len(p.data) > 0 {
 				lastUpload = l
 			}
 			p.at = time.Now()
 			p.lane = l
 			l.sent++
+			if l.node != nil && len(p.data) > 0 {
+				l.pace(p.at, len(p.data))
+			}
 			if l.inFlight == 0 {
 				l.progress = p.at
 				if hi > lo && (l.sampleStart.IsZero() || p.at.Sub(l.uploadAck) > time.Second) {
@@ -383,6 +424,7 @@ func (s *bondSession) run(first *bondLane) {
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-wake:
 		case ready <- waiting[expected]:
 			writing = true
 		case err := <-completed:
@@ -416,6 +458,21 @@ func (s *bondSession) run(first *bondLane) {
 			if drain != nil && max(s.f.upload.Load(), s.f.download.Load()) >= 512<<10 {
 				drain()
 				drain = nil
+			}
+			if s.hop && len(lanes) < 2 && !now.Before(nextHelper) {
+				demand := 0
+				if len(lanes) == 0 || lastUpload != nil && lastUpload.inFlight > 0 && now.Sub(lastUpload.progress) >= uploadStall {
+					demand = 1
+				} else if trial.pending >= 4*bondBlock {
+					demand = 2
+				}
+				if demand != 0 {
+					select {
+					case s.demand <- demand:
+						nextHelper = now.Add(2500 * time.Millisecond)
+					default:
+					}
+				}
 			}
 			if hi > lo {
 				old := send.UploadPaths
@@ -505,6 +562,9 @@ func (s *bondSession) run(first *bondLane) {
 						l.rate = .85*l.rate + .15*float64(l.inFlight)/elapsed.Seconds()
 					}
 				}
+				if l.node != nil {
+					l.node.record(time.Now(), len(p.data), false)
+				}
 				trial.pending -= len(p.data)
 				if hi > lo {
 					trial.bytes += len(p.data)
@@ -543,6 +603,9 @@ func (s *bondSession) run(first *bondLane) {
 					return
 				}
 				if e.seq >= expected {
+					if _, duplicate := waiting[e.seq]; l.node != nil && !duplicate {
+						l.node.record(time.Now(), len(e.data), true)
+					}
 					if e.seq%bondAckGroup != 0 && len(e.data) > 0 {
 						e.early = true
 						ack(l, e.seq)
@@ -589,6 +652,10 @@ func serveBondStream(conn net.Conn, owner string, targets map[string]string) {
 
 	key := struct{ owner, id, route string }{owner, h.ID, h.Route}
 	lane := newLane(conn, h, nil)
+	if h.Coordinate {
+		release := bindEgress(lane, owner, h)
+		defer release()
+	}
 	var ack any = true
 	if h.Packed {
 		ack = "deflate1"
@@ -817,8 +884,14 @@ func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) 
 	defer stop()
 	h.Role = p.BulkRole
 	h.Host = p.Host
-	// The exit only schedules downloads. Keep the existing wire format.
+	// Optional hints are ignored by older exits.
 	u := p.usage(time.Now().Unix())
+	if p.Mode == "off" {
+		h.Coordinate = false
+	}
+	if h.Coordinate {
+		h.Egress = u.Egress.Total
+	}
 	h.Mbps = max(0, u.Limit-u.Down) * max(0, 1-u.Penalty*runningRules.Load().FailureWeight)
 	if h.Role.tier() != 1 {
 		h.Bulk = true
@@ -851,7 +924,9 @@ func (p *pool) dialBond(ctx context.Context, roots *x509.CertPool, h bondHello) 
 		return nil, fmt.Errorf("聚合出口握手失败: %v", err)
 	}
 	c.SetDeadline(time.Time{})
-	return newLane(c, h, p.meter), nil
+	lane := newLane(c, h, p.meter)
+	lane.hint = h.Egress
+	return lane, nil
 }
 func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, large bool) bool {
 	f := currentFlow(ctx)
@@ -867,6 +942,7 @@ func (r *routeState) bond(ctx context.Context, local net.Conn, ordered []*pool, 
 		return false
 	}
 	h := bondHello{dedicated: large || r.stats.uploadUntil.Load() > time.Now().Unix(), Packed: r.Compress, Bulk: r.Policy.Large == "bandwidth" || r.Policy.LargeNode != "" && r.Policy.LargeNode != "auto", Prefer: r.Policy.LargeNode, ID: hex.EncodeToString(id[:]), Route: r.ServerRoute}
+	h.Coordinate = r.Policy.Mode == "learn" && r.Policy.Upload == "adaptive" && r.Policy.Traffic != "small"
 	if h.Route == "" {
 		h.Route = r.Name
 	}

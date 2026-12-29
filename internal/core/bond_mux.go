@@ -41,6 +41,9 @@ func serveBond(raw net.Conn, cfg *tls.Config, targets map[string]string) {
 	if len(state.PeerCertificates) == 0 {
 		return
 	}
+	if acceptHop(c, state) {
+		return
+	}
 	owner := fingerprint(state.PeerCertificates[0].Raw)
 	if state.NegotiatedProtocol != bondMuxProtocol {
 		serveBondStream(c, owner, targets)

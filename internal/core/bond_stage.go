@@ -39,6 +39,7 @@ func bulkLane(lanes map[string]*bondLane, n int) *bondLane {
 		if l.preferred {
 			w *= 3
 		}
+		w *= l.direction(now, false)
 		v := l.finish + float64(n)/w
 		if best == nil || v < score || v == score && l.rtt < best.rtt {
 			best, score = l, v
@@ -67,6 +68,12 @@ func stableAhead(l *bondLane, lanes map[string]*bondLane, now time.Time) bool {
 	return lead >= 4*bondBlock && float64(l.ackBytes+int64(l.inFlight)) > float64(lead)*(1-l.reserve)+4*bondBlock
 }
 func laneFull(l *bondLane) bool {
+	if !l.ready.IsZero() {
+		if time.Now().Before(l.ready) {
+			return true
+		}
+		l.ready = time.Time{}
+	}
 	window := max(4*bondBlock, l.rate*min(1.5, l.rtt.Seconds()+.30))
 	if l.bulk && l.reserve == 0 && l.share > 0 {
 		// Avoid shrinking a high-RTT path's window on its first delayed ACKs.
@@ -126,6 +133,9 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 		if p.Upload == "adaptive" && l.timing.uploadMbps > 0 {
 			w = min(w, max(.05, l.timing.uploadMbps))
 			w /= 1 + float64(l.inFlight)/max(4*bondBlock, l.credit)
+		}
+		if p.Upload == "adaptive" && p.Mode == "learn" && !l.preferred {
+			w *= l.direction(now, true)
 		}
 		w /= max(1, l.rtt.Seconds()/.5)
 		// In single-path mode, avoid moving a healthy burst between close
