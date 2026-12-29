@@ -18,6 +18,7 @@ import (
 	"time"
 
 	quic "github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/congestion"
 	"portrelay/internal/linkcc/bbr"
 )
 
@@ -46,6 +47,7 @@ type hopLink struct {
 	results  [3]hopResult
 	rates    [3]float64
 	updated  [3]time.Time
+	failedAt [3]time.Time
 	strike   time.Time
 	failures int
 	testing  bool
@@ -131,7 +133,21 @@ func hopQUICConfig() *quic.Config {
 	return &quic.Config{HandshakeIdleTimeout: 2 * time.Second, MaxIdleTimeout: 45 * time.Second, KeepAlivePeriod: 15 * time.Second, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1}
 }
 
+// quic-go's default sender increments ConnectionStats.PacketsLost itself.
+// Mirror those notifications for the custom sender, keeping the extended
+// batch ACK/loss callback intact. Do not count that batch a second time.
+type hopBBRStats struct {
+	congestion.CongestionControlEx
+	lost atomic.Uint64
+}
+
+func (c *hopBBRStats) OnCongestionEvent(pn congestion.PacketNumber, n, prior congestion.ByteCount) {
+	c.lost.Add(1)
+	c.CongestionControlEx.OnCongestionEvent(pn, n, prior)
+}
+
 type hopStream struct {
+	bbrStats *hopBBRStats
 	*quic.Stream
 	q       *quic.Conn
 	writeMu sync.Mutex
@@ -209,15 +225,17 @@ func (h *hopLink) dial(ctx context.Context, mode int) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	var stats *hopBBRStats
 	if mode == hopBBR {
-		q.SetCongestionControl(bbr.NewBbrSender(bbr.DefaultClock{}, min(q.InitialPacketSize(), bbr.GetInitialPacketSize(q.RemoteAddr())), bbr.ProfileStandard))
+		stats = &hopBBRStats{CongestionControlEx: bbr.NewBbrSender(bbr.DefaultClock{}, min(q.InitialPacketSize(), bbr.GetInitialPacketSize(q.RemoteAddr())), bbr.ProfileStandard)}
+		q.SetCongestionControl(stats)
 	}
 	s, err := q.OpenStreamSync(ctx)
 	if err != nil {
 		q.CloseWithError(0, "")
 		return nil, err
 	}
-	return &hopStream{Stream: s, q: q}, nil
+	return &hopStream{Stream: s, q: q, bbrStats: stats}, nil
 }
 
 func (h *hopLink) open(ctx context.Context, mode int, hello bondHello) (*bondLane, error) {
@@ -319,6 +337,10 @@ func (h *hopLink) forward(c net.Conn) bool {
 			if e != nil {
 				if s.ctx.Err() == nil {
 					log.Printf("节点 TCP 补路失败: %v", e)
+					if errors.Is(e, errSessionEnded) {
+						// An exit cannot restore a deleted session by joining the same ID.
+						return
+					}
 				}
 				continue
 			}

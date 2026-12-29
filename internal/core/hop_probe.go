@@ -44,7 +44,11 @@ func (h *hopLink) sample(ctx context.Context, mode int) (hopResult, error) {
 	r := hopResult{rate: hopProbeBytes / time.Since(start).Seconds(), delay: delay}
 	if s, ok := c.(*hopStream); ok {
 		v := s.q.ConnectionStats()
-		r.loss = float64(v.PacketsLost) / float64(max(1, v.PacketsSent))
+		lost := v.PacketsLost
+		if s.bbrStats != nil {
+			lost += s.bbrStats.lost.Load()
+		}
+		r.loss = min(1, float64(lost)/float64(max(1, v.PacketsSent)))
 		r.delay = v.SmoothedRTT
 	} else {
 		r.loss, r.delay = tcpSample(c, delay)
@@ -135,6 +139,7 @@ func (h *hopLink) failed(mode int, revision uint64, err error, handshake bool) {
 		log.Printf("节点 tcp 不可用，回退原 TCP: %v", err)
 		return
 	}
+	h.failedAt[mode] = now
 	h.revision++
 	h.strike = time.Time{}
 	h.mode = hopTCP
@@ -160,6 +165,7 @@ func (h *hopLink) observe(mode int, rate float64) {
 	}
 	if mode != hopTCP {
 		h.failures = 0
+		h.failedAt[mode] = time.Time{}
 	}
 	if !h.testing && h.failures == 0 && h.results[mode].rate > 0 && now.Before(h.next) {
 		h.selectLocked(now)
@@ -172,6 +178,11 @@ func (h *hopLink) selectLocked(now time.Time) {
 		if now.Sub(h.updated[i]) < 5*time.Minute {
 			// A stale high business rate cannot resurrect a failed probe.
 			results[i].rate = .35*r.rate + .65*min(h.rates[i], 1.5*r.rate)
+		}
+		// A short successful probe alone is weak evidence after a hard failure.
+		// Fade the penalty and clear it early on confirmed payload delivery.
+		if age := now.Sub(h.failedAt[i]); age >= 0 && age < 5*time.Minute {
+			results[i].rate *= .5 + .5*float64(age)/float64(5*time.Minute)
 		}
 	}
 	best := chooseHop(h.mode, results)

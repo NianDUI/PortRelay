@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"portrelay/internal/linkcc/bbr"
 )
 
 func TestHopSelection(t *testing.T) {
@@ -326,5 +328,31 @@ func TestHopTCPFailureDuringRecovery(t *testing.T) {
 	h.selectLocked(time.Now())
 	if h.mode != hopBBR {
 		t.Fatal("working QUIC unavailable")
+	}
+}
+
+func TestHopBBRLossAndRecovery(t *testing.T) {
+	cc := &hopBBRStats{CongestionControlEx: bbr.NewBbrSender(bbr.DefaultClock{}, 1200, bbr.ProfileStandard)}
+	cc.OnCongestionEvent(1, 1200, 2400)
+	cc.OnCongestionEvent(2, 1200, 1200)
+	if cc.lost.Load() != 2 {
+		t.Fatal("custom sender losses not counted")
+	}
+	now := time.Now()
+	h := &hopLink{ctx: t.Context(), mode: hopBBR}
+	h.results[hopQUIC].rate = 180
+	h.results[hopBBR].rate = 250
+	h.failed(hopBBR, 0, io.EOF, true)
+	h.selectLocked(now.Add(time.Second))
+	if h.mode != hopQUIC {
+		t.Fatal("recent failure ignored")
+	}
+	h.selectLocked(now.Add(6 * time.Minute))
+	if h.mode != hopBBR {
+		t.Fatal("timed penalty blocked recovery")
+	}
+	h.observe(hopBBR, 250)
+	if !h.failedAt[hopBBR].IsZero() {
+		t.Fatal("confirmed recovery ignored")
 	}
 }
