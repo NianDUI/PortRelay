@@ -87,7 +87,7 @@ func laneFull(l *bondLane) bool {
 
 // Rank before checking the window. A full window alone must not spill an
 // upload onto an extra path. Control frames and exit downloads are independent.
-func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, current *bondLane) *bondLane {
+func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, current *bondLane, probe *uploadTrial) *bondLane {
 	if len(lanes) == 1 {
 		return bestLane(lanes, n)
 	}
@@ -101,11 +101,24 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 	if limit == 0 {
 		limit = len(top)
 	}
+	var helper *bondLane
+	if probe != nil && limit == 2 && current != nil && current.tier(now) < 4 && !now.Before(current.retryAfter) {
+		helper = probe.helper
+	}
 	for _, l := range lanes {
 		t := l.tier(now)
+		// A separate download lane may join during a trial. Do not rotate it
+		// into the trial while both trial participants are healthy.
+		if helper != nil && helper != current && l != current && l != helper && !l.preferred {
+			continue
+		}
 		// Match the single-lane recovery timer. A short ACK gap should not
 		// move a block to a slow helper just because it joined for downloads.
-		if t == 4 && p.UploadPaths == 1 && l.preferred && now.Sub(l.progress) < uploadStall {
+		// Queueing can raise RTT even when the primary delivers continuously.
+		// Reduce credit in adjustCredit, but wait for a genuine ACK gap before
+		// committing the remaining burst to an untested standby.
+		advancing := limit == 1 && p.Upload == "adaptive" && l == current && l.role != roleBackup && now.Sub(l.progress) < uploadStall
+		if t == 4 && p.UploadPaths == 1 && (l.preferred || advancing) && now.Sub(l.progress) < uploadStall {
 			t = 0
 		}
 		if t < 4 {
@@ -114,7 +127,7 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 			if (p.Upload == "adaptive" || p.UploadPaths == 1 && l.measuredUpload) && l.role != roleBackup && !l.preferred {
 				t = 0
 			}
-			if now.Before(l.retryAfter) || l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
+			if now.Before(l.retryAfter) || !advancing && l.timing.Slow && now.Unix()-l.timing.LastAck < 15 {
 				t = 4
 			}
 		} else {
@@ -141,7 +154,7 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 		// In single-path mode, avoid moving a healthy burst between close
 		// peers on every ACK. A preferred lane still wins the comparison.
 		if limit == 1 && l == current && t < 4 {
-			if l.inFlight > 0 {
+			if l.inFlight > 0 || p.Upload == "adaptive" && now.Sub(l.uploadAck) < quietPeriod {
 				w = math.Inf(1)
 			} else {
 				w *= 1.2
@@ -184,6 +197,14 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 		// A new helper gets a single outstanding probe before it may
 		// queue a burst. Let a surviving path run freely if the primary stalls.
 		if p.Upload == "adaptive" && limit > 1 && current != nil && top[0].lane == current && tier < 4 && l != current {
+			if probe != nil {
+				// Bound speculative bytes to half a baseline window and two
+				// outstanding blocks. The primary continues to carry the transfer.
+				if l.inFlight >= 2*bondBlock || float64(l.windowBytes+l.inFlight) >= max(2*bondBlock, probe.baseline) {
+					continue
+				}
+				a.weight = min(a.weight, top[0].weight*.5)
+			}
 			if l.ackBytes < 2*bondBlock && l.inFlight > 0 {
 				continue
 			}
@@ -198,6 +219,9 @@ func uploadLane(lanes map[string]*bondLane, n int, p policy, now time.Time, curr
 	}
 	if best != nil {
 		best.finish = score
+		if probe != nil && limit == 2 && current != nil && best != current {
+			probe.helper = best
+		}
 	}
 	return best
 }
@@ -378,7 +402,7 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 		if download && limit < 8 && len(remaining) > limit && r.Policy.Large == "bandwidth" && r.Policy.Mode != "off" {
 			if !now.Before(nextReview) {
 				nextReview = now.Add(10 * time.Second)
-				if len(active) == limit && len(dialing) == 0 {
+				if len(active) == limit && len(dialing) == 0 && !now.Before(upUntil) {
 					retiring, joining = r.betterLane(active, remaining, retry, now)
 				}
 			}
@@ -507,6 +531,9 @@ func (s *bondSession) managePaths(ctx context.Context, roots *x509.CertPool, h b
 			case s.joins <- l:
 			}
 			reason := "大流量扩容，加入 " + p.Host
+			if !download && uploadCount == 2 && r.Policy.Upload == "adaptive" && r.Policy.UploadMin <= 1 {
+				reason = "上传热备就绪 " + p.Host
+			}
 			if len(active) == 0 {
 				reason = "恢复连接，使用 " + p.Host
 			} else if !bulk {

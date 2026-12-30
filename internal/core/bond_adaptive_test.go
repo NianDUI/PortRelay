@@ -267,7 +267,7 @@ func TestAdaptiveDeliveredRate(t *testing.T) {
 	l.sampleStart = now.Add(-time.Second)
 	l.observeUpload(m, now, 65536)
 	fast := newLane(nil, bondHello{Host: "fast", Mbps: 3}, nil)
-	if uploadLane(map[string]*bondLane{"slow": l, "fast": fast}, bondBlock, p, now, nil) != fast {
+	if uploadLane(map[string]*bondLane{"slow": l, "fast": fast}, bondBlock, p, now, nil, nil) != fast {
 		t.Fatal("ignored actual delivery")
 	}
 	makePool := func(host string, rate float64) *pool {
@@ -299,7 +299,7 @@ func TestAdaptivePrimaryAndHelper(t *testing.T) {
 	}
 	helper.progress, other.progress = now, now
 	helper.inFlight, other.inFlight = bondBlock, bondBlock
-	if uploadLane(lanes, bondBlock, p, now, main) != main {
+	if uploadLane(lanes, bondBlock, p, now, main, nil) != main {
 		t.Fatal("helpers displaced primary or queued more probes")
 	}
 	other.ackBytes = 4 * bondBlock
@@ -312,10 +312,10 @@ func TestAdaptivePrimaryAndHelper(t *testing.T) {
 		t.Fatal("preferred sender displaced")
 	}
 	main.retryAfter = now.Add(15 * time.Second)
-	if main.keepUpload(other, now) || uploadLane(lanes, bondBlock, p, now, main) == main {
+	if main.keepUpload(other, now) || uploadLane(lanes, bondBlock, p, now, main, nil) == main {
 		t.Fatal("isolated primary still active")
 	}
-	if got := uploadLane(map[string]*bondLane{"a": main}, 1, p, now, main); got != main {
+	if got := uploadLane(map[string]*bondLane{"a": main}, 1, p, now, main, nil); got != main {
 		t.Fatal("last path blocked")
 	}
 }
@@ -407,5 +407,160 @@ func TestAdaptiveMigrateACKOrder(t *testing.T) {
 			t.Fatal("incorrect ACK total", total)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestPrimaryStandbyTrial(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name                string
+		delivered           int64
+		bytes, proven, want int
+	}{
+		{"gain", 2 << 20, 111000, 2, 2}, {"no-gain", 2 << 20, 109000, 2, 1}, {"only-primary", 2 << 20, 180000, 1, 1}, {"short", 1000000, 180000, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := uploadTrial{start: now, pending: 6 * bondBlock, delivered: tc.delivered, bytes: 100000, backlog: 6}
+			if a.demand(1, 3) != 2 || a.demand(1, 1) != 1 {
+				t.Fatal("standby count")
+			}
+			if n := a.primaryStep(now.Add(time.Second), 1, 3, 1, true); n != 1 {
+				t.Fatal("early expansion")
+			}
+			n := a.primaryStep(now.Add(2*time.Second), 1, 3, 1, true)
+			if tc.delivered < 1<<20 {
+				if n != 1 {
+					t.Fatal("short transfer split")
+				}
+				return
+			}
+			if n != 2 || a.baseline != 50000 {
+				t.Fatal("missing baseline", n, a)
+			}
+			a.backlog, a.bytes = 6, tc.bytes
+			n = a.primaryStep(now.Add(4*time.Second), n, 3, tc.proven, true)
+			if n != tc.want || a.baseline != 0 || !a.hold.After(now.Add(4*time.Second)) {
+				t.Fatal("bad decision", n, a)
+			}
+			a.pending = 0
+			a.primaryStep(now.Add(5*time.Second), n, 3, 0, false)
+			if a.primaryStep(now.Add(11*time.Second), n, 3, 0, false) != 1 || a.delivered != 0 || a.demand(1, 3) != 1 {
+				t.Fatal("idle path not released")
+			}
+		})
+	}
+}
+
+func TestPrimaryStandbyTakeover(t *testing.T) {
+	left, right := bondPair(t)
+	a, main := bondPair(t)
+	b, standby := bondPair(t)
+	f := &flow{route: &routeState{route: route{Policy: policy{Upload: "adaptive", Paths: 3, UploadMax: 3, tuning: defaults}}, stats: &metrics{}}}
+	s := newBond(t.Context(), left, f)
+	defer s.cancel()
+	go s.run(newLane(a, bondHello{Host: "main", Mbps: 1}, &capacity{}))
+	data := make([]byte, 4*bondBlock)
+	if _, err := right.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-s.demand:
+		if n != 2 {
+			t.Fatal(n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no hot standby requested")
+	}
+	select {
+	case s.joins <- newLane(b, bondHello{Host: "fast", Mbps: 100}, &capacity{}):
+	case <-time.After(time.Second):
+		t.Fatal("join")
+	}
+	standby.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	var hdr [12]byte
+	if n, err := standby.Read(hdr[:]); n != 0 || err == nil {
+		t.Fatal("standby sent data before failure")
+	}
+	main.Close()
+	standby.SetReadDeadline(time.Now().Add(time.Second))
+	for seq, received := uint64(0), 0; received < len(data); seq++ {
+		if _, err := io.ReadFull(standby, hdr[:]); err != nil {
+			t.Fatal(err)
+		}
+		size := int(binary.BigEndian.Uint32(hdr[8:]))
+		if size == 0 || size > bondBlock || binary.BigEndian.Uint64(hdr[:]) != seq {
+			t.Fatal("bad takeover", seq, size)
+		}
+		if _, err := io.CopyN(io.Discard, standby, int64(size)); err != nil {
+			t.Fatal(err)
+		}
+		received += size
+		binary.BigEndian.PutUint32(hdr[8:], bondAck)
+		if _, err := standby.Write(hdr[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrimaryBoundedTrial(t *testing.T) {
+	now := time.Now()
+	main := newLane(nil, bondHello{Host: "main", Mbps: 1}, nil)
+	helper := newLane(nil, bondHello{Host: "helper", Mbps: 20}, nil)
+	third := newLane(nil, bondHello{Host: "other", Mbps: 50}, nil)
+	lanes := map[string]*bondLane{"main": main, "helper": helper}
+	a := uploadTrial{baseline: 100000, delivered: 2 << 20}
+	p := policy{Upload: "adaptive", UploadPaths: 2, tuning: defaults}
+	pick := func() *bondLane { return uploadLane(lanes, bondBlock, p, now, main, &a) }
+	if a.demand(2, 3) != 2 || pick() != main {
+		t.Fatal("trial displaced primary")
+	}
+	main.credit, main.inFlight, main.progress = bondBlock, bondBlock, now
+	if pick() != helper || a.helper != helper {
+		t.Fatal("missing trial")
+	}
+	lanes["other"] = third
+	helper.windowBytes = 110000
+	if pick() != nil {
+		t.Fatal("trial exceeded budget or used third sender")
+	}
+	main.inFlight = 0
+	if pick() != main {
+		t.Fatal("primary did not continue")
+	}
+	main.inFlight = bondBlock
+	main.progress = now.Add(-4 * time.Second)
+	if pick() != third {
+		t.Fatal("trial prevented recovery")
+	}
+}
+
+func TestPrimarySlowButAdvancing(t *testing.T) {
+	now := time.Now()
+	a := newLane(nil, bondHello{Host: "a", Mbps: 1}, nil)
+	b := newLane(nil, bondHello{Host: "b", Mbps: 30}, nil)
+	a.inFlight = bondBlock
+	a.progress = now.Add(-1500 * time.Millisecond)
+	a.timing.Slow = true
+	a.timing.LastAck = a.progress.Unix()
+	lanes := map[string]*bondLane{"a": a, "b": b}
+	pick := func() *bondLane {
+		return uploadLane(lanes, bondBlock, policy{Upload: "adaptive", UploadPaths: 1}, now, a, nil)
+	}
+	if pick() != a {
+		t.Fatal("RTT alone displaced advancing primary")
+	}
+	a.retryAfter = now.Add(time.Second)
+	if pick() != b {
+		t.Fatal("retry penalty ignored")
+	}
+	a.retryAfter = time.Time{}
+	b.preferred = true
+	if pick() != b {
+		t.Fatal("manual preference ignored")
+	}
+	b.preferred = false
+	now = now.Add(time.Second)
+	if pick() != b {
+		t.Fatal("standby ignored after ACK timeout")
 	}
 }

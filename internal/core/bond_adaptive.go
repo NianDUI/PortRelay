@@ -19,12 +19,74 @@ func (p policy) uploadRange() (int, int) {
 // The session loop owns the controller. Test one extra path at a time;
 // measure only bytes acknowledged by the exit, not queued application data.
 type uploadTrial struct {
+	delivered   int64
+	helper      *bondLane
+	idle        time.Time
 	start, hold time.Time
 	bytes       int
 	backlog     int
 	baseline    float64
 	waiting     bool
 	pending     int
+}
+
+// A connected standby consumes no upload payload until a sustained transfer
+// earns a bounded trial. Only contiguous ACK progress counts toward the gain.
+func (a *uploadTrial) primaryStep(now time.Time, paths, hi, proven int, pressure bool) int {
+	if a.pending == 0 {
+		if a.idle.IsZero() {
+			a.idle = now
+		}
+		if now.Sub(a.idle) >= quietPeriod {
+			*a = uploadTrial{hold: a.hold}
+			return 1
+		}
+	} else {
+		a.idle = time.Time{}
+	}
+	if a.start.IsZero() {
+		a.start = now
+		a.bytes = 0
+		return paths
+	}
+	if pressure {
+		a.backlog++
+	}
+	dt := now.Sub(a.start)
+	if dt < 2*time.Second {
+		return paths
+	}
+	rate := float64(a.bytes) / dt.Seconds()
+	busy := a.backlog >= 4 && a.pending >= 2*bondBlock
+	a.start, a.bytes, a.backlog = now, 0, 0
+	if a.baseline > 0 {
+		// The trial includes startup time. A late ACK or a successful dial alone
+		// cannot keep an extra sender, even if the primary sped up on its own.
+		gain := proven >= paths && rate >= a.baseline*1.1
+		a.baseline = 0
+		a.helper = nil
+		if !gain {
+			a.hold = now.Add(12 * time.Second)
+			return max(1, paths-1)
+		}
+		a.hold = now.Add(quietPeriod)
+	}
+	if !busy || rate == 0 || proven < paths {
+		return 1
+	}
+	if paths < hi && a.delivered >= 1<<20 && !now.Before(a.hold) {
+		a.baseline = rate
+		return paths + 1
+	}
+	return paths
+}
+
+// Reserve a joined lane independently of the number of payload senders.
+func (a *uploadTrial) demand(paths, hi int) int {
+	if a.baseline == 0 && (a.pending >= 2*bondBlock || a.delivered >= 2*bondBlock) {
+		return min(hi, paths+1)
+	}
+	return paths
 }
 
 func (a *uploadTrial) step(now time.Time, paths, lo, hi, active int, pressure bool) int {

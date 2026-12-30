@@ -52,6 +52,7 @@ type bondLane struct {
 	epoch       int64
 	ready       time.Time
 	uploadAck   time.Time
+	windowBytes int
 	sampleStart time.Time
 	sampleBytes int
 	credit      float64
@@ -263,6 +264,8 @@ func (s *bondSession) run(first *bondLane) {
 	adaptive := send.Upload == "adaptive" && send.Mode != "off" && send.Traffic != "small"
 	send.UploadPaths = lo
 	var trial uploadTrial
+	primaryOnly := adaptive && lo == 1 && hi > 1
+	var confirmed [bondWindow]int
 	var emptySince, nextHelper, nextExpand time.Time
 	input := make(chan chunk, 2)
 	go s.input(input)
@@ -320,6 +323,10 @@ func (s *bondSession) run(first *bondLane) {
 	}
 	drop := func(l *bondLane) {
 		delete(lanes, l.host)
+		if primaryOnly && (trial.helper == l || lastUpload == l) {
+			trial = uploadTrial{pending: trial.pending, hold: time.Now().Add(quietPeriod)}
+			send.UploadPaths = lo
+		}
 		if lastUpload == l {
 			lastUpload = nil
 		}
@@ -373,7 +380,11 @@ func (s *bondSession) run(first *bondLane) {
 			}
 			var l *bondLane
 			if s.f != nil && s.f.route != nil {
-				l = uploadLane(lanes, len(p.data), send, time.Now(), lastUpload)
+				var probe *uploadTrial
+				if primaryOnly && trial.baseline > 0 && p.original == nil {
+					probe = &trial
+				}
+				l = uploadLane(lanes, len(p.data), send, time.Now(), lastUpload, probe)
 			} else {
 				l = bestLane(lanes, len(p.data))
 				if s.hop != nil && p.original != nil && l == p.original && len(lanes) > 1 && time.Now().Before(l.retryAfter) {
@@ -415,7 +426,8 @@ func (s *bondSession) run(first *bondLane) {
 				break
 			}
 			p.at = time.Now()
-			if (s.hop != nil || s.f != nil) && len(p.data) > 0 && (!adaptive || !lastUpload.keepUpload(l, p.at)) {
+			testingHelper := primaryOnly && trial.baseline > 0 && lastUpload != nil && lastUpload.tier(p.at) < 4 && !l.preferred && !p.at.Before(lastUpload.retryAfter)
+			if !testingHelper && (s.hop != nil || s.f != nil) && len(p.data) > 0 && (!adaptive || !lastUpload.keepUpload(l, p.at)) {
 				lastUpload = l
 			}
 			p.lane = l
@@ -505,18 +517,40 @@ func (s *bondSession) run(first *bondLane) {
 					if now.Before(lane.retryAfter) || lane.tier(now) == 4 {
 						continue
 					}
-					if !trial.waiting || lane.uploadAck.After(trial.start) {
+					if primaryOnly {
+						if lane.windowBytes >= 2*bondBlock && !lane.uploadAck.Before(trial.start) {
+							active++
+						}
+					} else if !trial.waiting || lane.uploadAck.After(trial.start) {
 						active++
 					}
 				}
-				send.UploadPaths = trial.step(now, old, lo, hi, active, pressure || trial.pending >= 4*bondBlock)
+				pressure = pressure || trial.pending >= 4*bondBlock
+				if primaryOnly {
+					previous := trial.start
+					send.UploadPaths = trial.primaryStep(now, old, hi, active, pressure)
+					if previous != trial.start {
+						for _, lane := range lanes {
+							lane.windowBytes = 0
+							if send.UploadPaths != old {
+								lane.finish = 0
+							}
+						}
+					}
+				} else {
+					send.UploadPaths = trial.step(now, old, lo, hi, active, pressure)
+				}
 				if old != send.UploadPaths {
 					s.f.laneChanged(fmt.Sprintf("自动上传路径上限 %d → %d", old, send.UploadPaths))
 				}
 			}
-			if send.Upload == "adaptive" && (send.UploadPaths > 1 || adaptive && len(lanes) > 1) && next > base {
+			requested := send.UploadPaths
+			if primaryOnly {
+				requested = trial.demand(send.UploadPaths, hi)
+			}
+			if send.Upload == "adaptive" && (requested > 1 || adaptive && len(lanes) > 1) && next > base {
 				select {
-				case s.demand <- send.UploadPaths:
+				case s.demand <- requested:
 				default:
 				}
 			}
@@ -609,9 +643,16 @@ func (s *bondSession) run(first *bondLane) {
 				}
 				trial.pending -= len(p.data)
 				if hi > lo {
-					trial.bytes += len(p.data)
+					if primaryOnly {
+						confirmed[e.seq%bondWindow] = len(p.data)
+					} else {
+						trial.bytes += len(p.data)
+					}
 					if p.original == nil && len(p.data) > 0 {
 						l.uploadAck = time.Now()
+						if primaryOnly {
+							l.windowBytes += len(p.data)
+						}
 						l.observeUpload(s.f.route.stats, l.uploadAck, len(p.data))
 					}
 				}
@@ -637,6 +678,12 @@ func (s *bondSession) run(first *bondLane) {
 				}
 				delete(pending, e.seq)
 				for base < next && pending[base] == nil {
+					if primaryOnly {
+						n := confirmed[base%bondWindow]
+						trial.bytes += n
+						trial.delivered += int64(n)
+						confirmed[base%bondWindow] = 0
+					}
 					base++
 				}
 			} else {

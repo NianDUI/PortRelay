@@ -69,7 +69,7 @@ func TestUploadSchedule(t *testing.T) {
 	b := newLane(nil, bondHello{Host: "b", Mbps: 8}, nil)
 	lanes := map[string]*bondLane{"a": a, "b": b}
 	p := policy{UploadPaths: 1}
-	pick := func() *bondLane { return uploadLane(lanes, bondBlock, p, now, nil) }
+	pick := func() *bondLane { return uploadLane(lanes, bondBlock, p, now, nil, nil) }
 	if pick() != b {
 		t.Fatal("auto")
 	}
@@ -204,7 +204,7 @@ func TestUploadStickyFallback(t *testing.T) {
 	a := newLane(nil, bondHello{Host: "a", Mbps: 10}, nil)
 	b := newLane(nil, bondHello{Host: "b", Mbps: 11}, nil)
 	lanes := map[string]*bondLane{"a": a, "b": b}
-	pick := func() *bondLane { return uploadLane(lanes, bondBlock, policy{UploadPaths: 1}, now, a) }
+	pick := func() *bondLane { return uploadLane(lanes, bondBlock, policy{UploadPaths: 1}, now, a, nil) }
 	if pick() != a {
 		t.Fatal("small score change switched path")
 	}

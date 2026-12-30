@@ -85,11 +85,11 @@ func TestEgressDirection(t *testing.T) {
 	}
 	a.finish, b.finish = 0, 0
 	p := policy{Upload: "adaptive", UploadPaths: 2, tuning: defaults}
-	if uploadLane(lanes, bondBlock, p, now, nil) != a {
+	if uploadLane(lanes, bondBlock, p, now, nil, nil) != a {
 		t.Fatal("upload should avoid download")
 	}
 	b.preferred = true
-	if uploadLane(lanes, bondBlock, policy{Upload: "adaptive", UploadPaths: 1, tuning: defaults}, now, nil) != b {
+	if uploadLane(lanes, bondBlock, policy{Upload: "adaptive", UploadPaths: 1, tuning: defaults}, now, nil, nil) != b {
 		t.Fatal("manual preference lost")
 	}
 }
